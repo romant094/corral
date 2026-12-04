@@ -226,3 +226,40 @@ test("messages in a closed topic are removed, with a notice that goes too", asyn
   assert.equal(s.api.of("deleteMessage").length, 2);
   assert.equal(s.hc.calls.length, 0);
 });
+
+test("a delivered message gets 👀; a refused or failed one does not", async () => {
+  const s = await setup();
+  const seen = () => s.api.of("setMessageReaction").map(c => c.params);
+  await s.commands.handle(s.msg("fix the bug"));
+  assert.deepEqual(seen(), [{ chat_id: settings.chat_id, message_id: 1, reaction: [{ type: "emoji", emoji: "👀" }] }]);
+  await s.commands.handle(s.msg(undefined, { more: { caption: "this", photo: [{ file_id: "a", file_size: 10 }] } }));
+  assert.equal(seen().length, 2);
+  await s.commands.handle(s.msg(undefined, { more: { document: { file_id: "a", file_name: "big.zip", file_size: 21 * 1024 * 1024 } } }));
+  s.hc.send = async () => { throw new Error("hc: no such terminal"); };
+  await s.commands.handle(s.msg("again"));
+  assert.equal(seen().length, 2);
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /Not delivered/);
+});
+
+test("keys for a dialog get 👀 too; a reaction Telegram refuses is only logged", async () => {
+  const s = await setup({ terminals: [term("t1", "blocked")] });
+  const call = s.api.call;
+  s.api.call = async (m, p) => {
+    if (m === "setMessageReaction") { s.api.calls.push({ method: m, params: p }); throw new Error("setMessageReaction: 400 REACTION_INVALID"); }
+    return call(m, p);
+  };
+  await s.commands.handle(s.msg("1"));
+  assert.deepEqual(s.hc.calls.at(-1), ["keys", "t1", "1"]);
+  assert.equal(s.api.of("setMessageReaction").length, 1);
+  assert.equal(s.api.of("sendMessage").filter(c => /Not delivered/.test(c.params.text)).length, 0);
+  assert.ok(s.logs.some(l => /reaction/.test(l)));
+});
+
+test("the bot's own service messages (a topic made, renamed, closed) are dropped without a log line", async () => {
+  const s = await setup();
+  const m = s.msg(undefined, { more: { forum_topic_edited: { name: "x" } } });
+  m.message.from = { id: 8781743022, is_bot: true };
+  await s.commands.handle(m);
+  assert.deepEqual(s.logs.filter(l => /ignored/.test(l)), []);
+  assert.equal(s.api.calls.length, 0);
+});

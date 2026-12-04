@@ -65,3 +65,97 @@ export async function lastReply(pid, dir = sessionsDir()) {
     return null;
   }
 }
+
+// ---------------------------------------------------------------- the current turn, for the status line
+
+export const newTurn = () => ({ steps: 0, label: null });
+
+const short = (s, n = 80) => {
+  const t = String(s ?? "").replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+
+// A path as the agent's folder sees it: relative inside it, ~ for home, else whole.
+function shortPath(p, cwd, home) {
+  const path = String(p ?? "");
+  const base = String(cwd ?? "").replace(/\/+$/, "");
+  if (base && path.startsWith(`${base}/`)) return path.slice(base.length + 1);
+  if (home && path.startsWith(`${home}/`)) return `~${path.slice(home.length)}`;
+  return path;
+}
+
+// One line about a tool call: what a person wants to see of it on a phone.
+export function toolLabel(block, cwd, home = process.env.HOME) {
+  const i = block?.input ?? {};
+  const name = String(block?.name ?? "tool");
+  switch (name) {
+    case "Bash": return `Bash: ${short(i.description || i.command)}`;
+    case "Read": case "Edit": case "Write": case "MultiEdit": return `${name} ${short(shortPath(i.file_path, cwd, home))}`;
+    case "NotebookEdit": return `${name} ${short(shortPath(i.notebook_path, cwd, home))}`;
+    case "Grep": case "Glob": return `${name} "${short(i.pattern, 60)}"`;
+    case "Agent": case "Task": return `Agent: ${short(i.description || i.subagent_type)}`;
+    case "WebSearch": return `WebSearch: ${short(i.query)}`;
+    case "WebFetch": {
+      try { return `WebFetch ${new URL(i.url).host}`; } catch { return "WebFetch"; }
+    }
+    case "Skill": return `Skill: ${short(i.skill)}`;
+  }
+  // mcp__<server>__<tool>: the tool's own name says enough.
+  if (name.startsWith("mcp__")) return name.split("__").slice(2).join("__") || name;
+  return name;
+}
+
+// A prompt opens a turn: a main-thread user line that is not a tool result or a meta note.
+function isPrompt(d) {
+  if (d.type !== "user" || d.isMeta) return false;
+  const content = d.message?.content;
+  return !(Array.isArray(content) && content.some(b => b?.type === "tool_result"));
+}
+
+// One transcript line into the turn so far: a prompt starts it again, a tool call is a step.
+export function applyLine(turn, line, cwd) {
+  if (!line.includes('"user"') && !line.includes('"assistant"')) return turn;
+  let d;
+  try { d = JSON.parse(line); } catch { return turn; }
+  if (d.isSidechain) return turn;
+  if (isPrompt(d)) { turn.steps = 0; turn.label = null; return turn; }
+  if (d.type !== "assistant" || !Array.isArray(d.message?.content)) return turn;
+  for (const b of d.message.content) {
+    if (b?.type !== "tool_use") continue;
+    turn.steps++;
+    turn.label = toolLabel(b, cwd);
+  }
+  return turn;
+}
+
+// The current turn of the agent's session. The status line asks every few seconds, so each
+// call reads only what the transcript gained since the last one; `track` keeps the place.
+// The first call starts at the tail: the turn's prompt is near the end.
+export async function readTurn(track, pid, cwd, { dir = sessionsDir(), tailBytes = 512 * 1024 } = {}) {
+  const path = (await session(pid, dir))?.transcript_path;
+  if (!path) return track.turn ?? newTurn();
+  // A new transcript (/clear, /resume in Claude): a new turn.
+  if (track.path !== path) Object.assign(track, { path, offset: null, rest: Buffer.alloc(0), turn: newTurn() });
+  let fh;
+  try { fh = await open(path, "r"); } catch { return track.turn; }
+  try {
+    const { size } = await fh.stat();
+    let start = track.offset ?? Math.max(0, size - tailBytes);
+    let skip = track.offset === null && start > 0; // the first line of a tail is cut
+    if (size < start) { start = 0; skip = false; track.rest = Buffer.alloc(0); track.turn = newTurn(); }
+    if (size > start) {
+      const buf = Buffer.alloc(size - start);
+      await fh.read(buf, 0, buf.length, start);
+      let data = Buffer.concat([track.rest, buf]);
+      if (skip) { const nl = data.indexOf(10); data = nl < 0 ? Buffer.alloc(0) : data.subarray(nl + 1); }
+      // A line still being written waits for its end; bytes, not text, so a letter is never cut in two.
+      const end = data.lastIndexOf(10) + 1;
+      track.rest = Buffer.from(data.subarray(end));
+      for (const line of data.subarray(0, end).toString("utf8").split("\n")) if (line) applyLine(track.turn, line, cwd);
+    }
+    track.offset = size;
+    return track.turn;
+  } finally {
+    await fh.close();
+  }
+}

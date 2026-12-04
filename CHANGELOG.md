@@ -2,6 +2,12 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.18
+
+- Telegram: a message the agent got shows 👀.
+- Telegram: while the agent works, one silent line in its topic shows the time, the step and the current tool call (`⚡ Working · 0:42 · step 6`, `🔧 Edit src/app.js`). When the turn ends, the line says how: `✅ Done · 1:23 · 9 steps`, `❓ Waiting`, `⏹ Stopped` or `🏁 Ended`.
+- Telegram: the bridge log no longer shows "ignored a message" for the bot's own topic changes.
+
 ## 0.1.17
 
 - Log: a commit that changes thousands of files no longer breaks the view; its file list draws only the rows in sight.

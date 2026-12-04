@@ -44,6 +44,9 @@ reads them after wake-up.
     dashboard. After I confirm, the topics of all ended agents are deleted.
 12. In an agent's topic I send a photo or a file, with or without a caption.
     The agent gets the file's path and the caption as a prompt.
+13. The agent gets my message: the message gets 👀. While the agent works, one
+    line in its topic shows the time, the step and the current tool call. When
+    the turn ends, the line says how: done, waiting, stopped or ended.
 
 ## Tech Stack
 
@@ -113,6 +116,8 @@ telegram/
   telegram.mjs      Bot API calls: getUpdates, sendMessage, forum topics, commands
   herdr.mjs         hc calls: events stream, run, send, keys, read, kill, doc.get
   agents.mjs        agent ↔ topic sync, status icons, notification texts
+  status.mjs        the status line of a turn: post, edit, sum up
+  transcript.mjs    the last reply and the current turn from the session transcript
   commands.mjs      /new /status /stop /close /clear /help and plain text routing
   config.mjs        read and validate telegram.json, read/write telegram-state.json
   test/*.test.mjs   node:test unit tests with fakes for Telegram and hc
@@ -139,7 +144,9 @@ tg-settings restarts the bridge after it saves new settings.
 
 - `root_topic_id`: `null` means General.
 - `owner_ids`: Telegram user ids allowed to control the bot. Updates from
-  any other user or chat are dropped and logged.
+  any other user or chat are dropped and logged. Messages from a bot (the
+  bot's own service messages: a topic made, renamed, closed) are dropped
+  without a log line.
 
 `telegram-state.json` — state. Only the bridge writes it (atomic write: temp
 file, then rename).
@@ -213,11 +220,35 @@ topics of `agents` and `ended`.
   button per option: `1 · Yes`. An arrow menu without numbers (a screen with
   `Enter to confirm`, the chosen line marked `❯`) gets buttons too; they move
   with `up`/`down` and press `enter`.
-- `working` and `idle` change only the topic: no message.
+- `working` and `idle` post no message of their own: the status line below
+  shows the turn.
 - On `finished` or `removed`: set the ended icon, post `Agent ended` with a
   **Delete topic** button, call `closeForumTopic`, move the mapping to `ended`.
 - On start the bridge reconciles: it reuses mapped topics of live agents,
   closes topics of agents that ended while it was down, creates missing ones.
+
+### Status line
+
+- On `working` (also when an agent is first seen working): post one line
+  without sound: `⚡ Working · 0:42 · step 6` and `🔧 <tool call>`, or
+  `🤔 Thinking` before the first tool call.
+- The step count is the number of `tool_use` blocks of the main thread since
+  the last prompt (a user line that is not a tool result). The tool call is
+  the last of them: `Bash: <description or command>`, `Read <path>` (relative
+  to the agent's folder), `Grep "<pattern>"`, `Agent: <description>`,
+  `WebFetch <host>`, the tool name of an MCP call, else the tool's name.
+- The transcript is read from its last 512 KB at the turn's start, then only
+  the bytes it gains. The clock counts from the status change.
+- Every 5 s the bridge reads the turn. It edits the line for a new step, or
+  every 30 s for the clock only. These edits do not retry; a `429` pauses
+  them for `retry_after`.
+- The state leaves `working`: the line ends after 5 s, unless `working` comes
+  back first (then the same line goes on). A reply on `done` and a question
+  on `blocked` end it at once, before they are posted.
+- The end edits the line to `✅ Done`, `❓ Waiting`, `⏹ Stopped` (idle) or
+  `🏁 Ended`, with the time and the step count. After a question the next
+  `working` posts a new line, below the question.
+- **End & delete topic** drops the line without an edit.
 
 ### Inline buttons
 
@@ -247,6 +278,7 @@ topics of `agents` and `ended`.
 | any other `/command` | Claude's own (`/compact`, `/model`…): sent to the agent as text |
 | text, keys or a file older than 120 s (sent while the bridge was down) | not typed; reply `Sent while the bridge was offline` |
 | `hc` fails | reply `⚠️ Not delivered: <reason>` |
+| text, keys or a file delivered | 👀 reaction on the message (`setMessageReaction`); a chat that does not allow it only logs |
 
 A command addressed to another bot (`/stop@other_bot`) is ignored. A dialog
 button acts only if the screen still shows the same dialog it was made for.
@@ -325,7 +357,8 @@ export async function call(token, method, params = {}) {
 
 - `node:test`, files in `telegram/test/`. No real network or `hc` in unit tests:
   `telegram.mjs` and `herdr.mjs` take an injected transport, tests pass fakes.
-- Unit tests cover: event → action mapping (status → rename/post), text routing
+- Unit tests cover: event → action mapping (status → rename/post), the status
+  line (steps from the transcript, edits, settle, 429, end texts), text routing
   (keys vs send vs refuse), dialog parsing into buttons, stale and expired
   buttons, close vs delete, `/clear`, file name cleaning and the inbox path,
   owner and chat filtering, message splitting, reconcile after restart, state
@@ -348,7 +381,7 @@ export async function call(token, method, params = {}) {
 
 1. `node --test telegram/test/` passes.
 2. `node telegram/bridge.mjs --check` reports token, chat and `hc` as OK.
-3. With the daemon running, each user story 1–12 works on this Mac with a real
+3. With the daemon running, each user story 1–13 works on this Mac with a real
    bot and group.
 4. An agent started at the desk gets its topic within 5 s.
 5. Restarting the daemon creates no duplicate topics.

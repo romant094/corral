@@ -5,6 +5,7 @@ import { escapeHtml, splitText } from "./telegram.mjs";
 import { richParts, splitParts, markdownToHtml, HTML_PART_CHARS } from "./format.mjs";
 import { tailScreen, parseChoices } from "./dialog.mjs";
 import { makeRegistry } from "./config.mjs";
+import { makeStatus } from "./status.mjs";
 
 export const EMOJI = { starting: "🎬", working: "⚡", blocked: "❓", done: "✅", idle: "☕", ended: "🏁" };
 
@@ -67,6 +68,7 @@ export function makeSync({
   api, hc, settings, state, save, log, buttons, herd, icons = {}, registry = makeRegistry(),
   lastReply, session = async () => null, formatting = async () => settings, throttleMs = 10000, blockedDelayMs = 1500, now = () => Date.now(),
   replyTries = 6, replyRetryMs = 500, startCheckMs = 5000, startGiveUpMs = 300000, sessionTries = 4, sessionRetryMs = 500,
+  activity = null, statusTickMs = 5000, settleMs = 5000,
 }) {
   const chat_id = settings.chat_id;
   const posted = new Map();    // address → the last reply posted, to tell a new one
@@ -79,6 +81,13 @@ export function makeSync({
 
   const send = (topicId, text, extra = {}) =>
     api.call("sendMessage", { chat_id, message_thread_id: topicId, text, parse_mode: "HTML", link_preview_options: { is_disabled: true }, ...extra });
+
+  // The status line of each turn (status.mjs), read from the transcript by `activity`. Without
+  // a reader there is none. It goes without sound: the reply and the questions are what notify.
+  const status = activity ? makeStatus({
+    api, chat_id, log, now, tickMs: statusTickMs, settleMs, read: activity,
+    post: (agent, text) => inTopic(agent, (id) => send(id, text, { disable_notification: true })),
+  }) : { begin() {}, leave() {}, async finish() {}, drop() {} };
 
   // The card's title: the terminal title Claude sets, else the session name the statusline saw.
   async function nameOf(agent) {
@@ -257,6 +266,8 @@ export function makeSync({
 
   async function postDone(agent) {
     const reply = await freshReply(agent);
+    // Done for a moment mid-turn has no reply and leaves the line to settle; a real end sums it up first.
+    if (reply || herd.get(agent.address)?.state === "done") await status.finish(agent.address, "done");
     // The formatter's options are read per reply: a change in Corral's settings needs no restart.
     const format = await formatting();
     // "Markdown": a classic message with Telegram's own formatting; HTML it refuses goes as plain text.
@@ -303,6 +314,8 @@ export function makeSync({
       }]),
     };
     const body = `<b>❓ Waiting for you</b>\n<pre>${escapeHtml(tailScreen(screen, 25).slice(-3500))}</pre>`;
+    // The line above the question says the turn waits; the turn after the answer gets a new line below it.
+    await status.finish(agent.address, "blocked");
     const msg = await inTopic(agent, (id) => send(id, body, reply_markup ? { reply_markup } : {}));
     questions.set(agent.address, { qid, message_id: msg.message_id, labels: dialogKey(options), pending });
   }
@@ -349,7 +362,7 @@ export function makeSync({
 
   async function ended(agent) {
     // Its session went on elsewhere with the topic: nothing here to close.
-    if (moved.delete(agent.address)) return;
+    if (moved.delete(agent.address)) { await status.finish(agent.address, "idle"); return; }
     const r = renames.get(agent.address);
     if (r?.timer) clearTimeout(r.timer);
     renames.delete(agent.address);
@@ -358,6 +371,8 @@ export function makeSync({
     const mode = ending.get(agent.address);
     ending.delete(agent.address);
     const known = state.agents[agent.address];
+    // No topic, or one about to go: its line goes with it, unedited.
+    if (!known || mode === "delete") status.drop(agent.address);
     if (!known) return;
     delete state.agents[agent.address];
     save();
@@ -367,6 +382,7 @@ export function makeSync({
         .then(() => registry.drop(id), err => log(`delete topic ${id}: ${err.message}`));
       return;
     }
+    await status.finish(agent.address, "ended");
     // The 🏁 icon marks it; without one in Telegram's set, the name carries it.
     const icon = icons.ended;
     const title = icon ? known.title : `🏁 ${known.title}`.slice(0, 128);
@@ -391,10 +407,14 @@ export function makeSync({
         else await topicOf(agent);
         // Blocked already when first seen (or while the bridge was down): ask now.
         if (agent.state === "blocked") scheduleBlocked(agent);
+        // Working when first seen (the bridge restarted mid-turn): the turn gets its line.
+        if (agent.state === "working") await status.begin(agent);
       } else if (kind === "where") {
         scheduleRename(agent.address);
       } else if (kind === "state") {
         scheduleRename(agent.address);
+        if (agent.state === "working") await status.begin(agent);
+        else status.leave(agent.address, agent.state);
         if (agent.state === "done") await postDone(agent);
         if (agent.state === "blocked") scheduleBlocked(agent);
       } else if (kind === "ended") {

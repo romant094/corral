@@ -113,6 +113,11 @@ export function makeCommands({
       ...extra,
     });
 
+  // 👀 on the owner's message: the agent has it. A chat that does not allow the reaction only logs.
+  const seen = (msg) => api.call("setMessageReaction", {
+    chat_id, message_id: msg.message_id, reaction: [{ type: "emoji", emoji: "👀" }],
+  }).catch(err => log(`reaction: ${err.message}`));
+
   const where = (cmd) => ROOT_ONLY.has(cmd) ? "Use /" + cmd + " in the root topic." : "Use /" + cmd + " in an agent's topic.";
 
   // Remembers groups and topics for the settings wizard; true when state changed.
@@ -171,6 +176,9 @@ export function makeCommands({
   async function onMessage(msg) {
     if (remember(msg)) save();
     if (msg.chat?.id !== chat_id) return;
+    // The bot's own service messages (a topic made, renamed, closed) come back as updates:
+    // not a person's message, so no "ignored" line either.
+    if (msg.from?.is_bot) return;
     if (!owners.has(msg.from?.id)) {
       log(`ignored a message from user ${msg.from?.id ?? "?"}`);
       return;
@@ -225,14 +233,14 @@ export function makeCommands({
         ? await deliverFile({ file: answeredFile, agent, api, hc, inbox }) : null);
       if (msg.photo || msg.document) {
         const answer = await handleFile({ msg, agent, api, hc, inbox, quote });
-        if (answer) await reply(msg, answer);
-        return;
+        return await (answer ? reply(msg, answer) : seen(msg));
       }
       if (!msg.text) return;
       const route = routeText(agent.state, msg.text);
       if (route.refuse) return reply(msg, route.refuse);
-      if (route.keys) return await hc.keys(agent.address, ...route.keys);
-      return await hc.send(agent.address, quote ? `${quote}\n${route.send}` : route.send);
+      if (route.keys) await hc.keys(agent.address, ...route.keys);
+      else await hc.send(agent.address, quote ? `${quote}\n${route.send}` : route.send);
+      return seen(msg);
     } catch (err) {
       log(`deliver to ${agent.address}: ${err.message}`);
       return reply(msg, `⚠️ Not delivered: ${escapeHtml(err.message)}`);

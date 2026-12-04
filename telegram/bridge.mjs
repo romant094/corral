@@ -15,7 +15,7 @@ import { makeSync, loadIcons } from "./agents.mjs";
 import { makeButtons } from "./buttons.mjs";
 import { makeDashboard } from "./dashboard.mjs";
 import { makeCommands, COMMANDS, KEYBOARD, KEYBOARD_VERSION, KEYBOARD_NOTE } from "./commands.mjs";
-import { lastReply, session } from "./transcript.mjs";
+import { lastReply, session, readTurn } from "./transcript.mjs";
 import * as setup from "./setup.mjs";
 import { makeService } from "./service.mjs";
 import { execFile } from "node:child_process";
@@ -210,7 +210,9 @@ async function run() {
   // The reply format and fold limit come from the settings file at each reply, so Corral changes them
   // without restarting the bridge. A file that does not read keeps the ones from the start.
   const formatting = () => loadSettings(P.settings, { partial: true }).catch(() => settings);
-  const sync = makeSync({ api, hc, settings, state, save, log, buttons, herd, icons, registry, lastReply, session, formatting });
+  // The status line of a turn reads the agent's transcript: its tool calls since the prompt.
+  const activity = (agent, track) => readTurn(track, agent.pid, agent.cwd);
+  const sync = makeSync({ api, hc, settings, state, save, log, buttons, herd, icons, registry, lastReply, session, formatting, activity });
   const commands = makeCommands({ api, hc, settings, state, save, herd, sync, buttons, dashboard, inbox: P.inbox, log, registry, bot: me.username, session });
 
   // Agents → Telegram. Changes are handled in order, one at a time.
