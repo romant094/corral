@@ -418,6 +418,32 @@ const copyKeys = () => (appWindow()?.platform ?? "macos") === "macos"
   ? { relative: "cmd-shift-c", absolute: "alt-shift-c", relLabel: "⌘⇧C", absLabel: "⌥⇧C", copy: "cmd-c" }
   : { relative: "ctrl-shift-c", absolute: "alt-shift-c", relLabel: "Ctrl+Shift+C", absLabel: "Alt+Shift+C", copy: "ctrl-c" };
 const copyText = (cx, text) => cx.write_to_clipboard(text);
+// A copied session id says "Copied" where it was copied, not in a toast: { place: "card:<terminal>" | "pane:<pane>", until }.
+// The board copy clears it when the time is up, so a copy from a menu that closes at once still ends.
+const COPIED_KEY = "corral.copied";
+const COPIED_MS = 2000;
+const copiedAt = (place) => {
+  const c = shared(COPIED_KEY);
+  return !!c && c.place === place && Date.now() < c.until;
+};
+// While a place says "Copied", it does not copy again.
+const copySid = (cx, sid, place) => {
+  if (copiedAt(place)) return;
+  cx.write_to_clipboard(sid);
+  setShared(COPIED_KEY, { place, until: Date.now() + COPIED_MS });
+};
+// The short session id as a button that copies the whole id. While it says "Copied" it is off: no hover, no pointer,
+// and a click does nothing (nor reaches the card under it). "Copied" sits over the unseen id, so the row keeps its width.
+const sidButton = (C, id, sid, place) => {
+  const el = div().id(id).flex_none().px(4).py(1).rounded(4).font_family("Geist Mono").text_size(11).text_color(C.muted);
+  return copiedAt(place)
+    ? el.relative().on_click((_e, cx) => cx.stop_propagation())
+      .child(div().invisible().child(sid.slice(0, 8)))
+      .child(div().absolute().inset_0().flex().items_center().justify_center().font_semibold().text_color(theme().done).child("Copied"))
+    : el.cursor_pointer().hover(s => s.bg(C.selected).text_color(C.ink)).tooltip(`Copy ${sid}`)
+      .on_click((_e, cx) => { cx.stop_propagation(); copySid(cx, sid, place); })
+      .child(sid.slice(0, 8));
+};
 // Context and plan limits, colored as the statusline colors them: green under 50%, yellow under 80%, red from there.
 const ctxColor = (C, pct) => pct >= 80 ? C.danger : pct >= 50 ? theme().blocked : theme().done;
 const tilde = (path) => {
@@ -591,6 +617,8 @@ const openProject = (p, claude = true) => {
 const summarize = (d) => ({
   sid: d.session_id ?? "",
   model: d.model?.display_name ?? "",
+  // The effort level (low … max), as /effort sets it; empty when Claude Code does not send it.
+  effort: typeof d.effort?.level === "string" ? d.effort.level : "",
   ctx: Math.round(d.context_window?.used_percentage ?? 0),
   tokens: d.context_window?.total_input_tokens ?? 0,
   cost: d.cost?.total_cost_usd ?? 0,
@@ -807,31 +835,26 @@ const layoutGraph = (commits) => {
   });
 };
 // Read-only code view: the editor brings selection, copy, line numbers and highlighting.
-const LANGUAGES = {
-  js: "javascript", mjs: "javascript", cjs: "javascript", jsx: "javascript", ts: "typescript", tsx: "tsx",
-  py: "python", rs: "rust", go: "go", json: "json", md: "markdown", sh: "bash", bash: "bash", zsh: "bash",
-  yml: "yaml", yaml: "yaml", toml: "toml", html: "html", css: "css", c: "c", h: "c", cpp: "cpp", hpp: "cpp",
-  java: "java", rb: "ruby", sql: "sql", swift: "swift", kt: "kotlin", lua: "lua", diff: "diff",
+// The editor finds a grammar (syntect's) by a file extension or a grammar name. Syntect has no TypeScript,
+// TOML, Vue or Svelte: these get a near grammar, as in Herdr's own Files panel.
+const NEAR_GRAMMAR = { ts: "js", tsx: "js", mts: "js", cts: "js", jsx: "js", mjs: "js", toml: "yaml", jsonc: "json", svelte: "html", vue: "html" };
+// A name with no extension goes as it is: syntect knows some names (Makefile).
+const languageOf = (path) => {
+  const name = path.split("/").pop();
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return name;
+  const ext = name.slice(dot + 1).toLowerCase();
+  return NEAR_GRAMMAR[ext] ?? ext;
 };
-const SYNTAX_DARK = {
-  keyword: "#b477cf", string: "#a1c181", "string.escape": "#878a97", comment: "#5d636f", function: "#73ade9",
-  type: "#6eb4bf", number: "#bf956a", boolean: "#bf956a", constant: "#dfc184", variable: "#dce0e5",
-  operator: "#6eb4bf", punctuation: "#acb2be",
+// Code colors from the theme's terminal colors, as in Herdr's own Files panel: they follow the light and the dark theme.
+const syntaxColors = () => {
+  const t = theme();
+  const colors = { keyword: t.ansi5, string: t.ansi2, comment: t.dim, function: t.ansi4, type: t.ansi3, number: t.ansi1, constant: t.ansi6 };
+  return Object.fromEntries(Object.entries(colors).filter(([, v]) => v));
 };
-const SYNTAX_LIGHT = {
-  keyword: "#9a2fc2", string: "#2f8a2a", "string.escape": "#0b7aa3", comment: "#808187", function: "#2f55d0",
-  type: "#a86e00", number: "#a2510a", boolean: "#a2510a", constant: "#a2510a", variable: "#24262c",
-  operator: "#0b7aa3", punctuation: "#3a3c42",
-};
-// Light or dark by the theme's background, so code colors read on either.
-const isLight = () => {
-  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})/i.exec(theme().background ?? "");
-  return !!m && (0.299 * parseInt(m[1], 16) + 0.587 * parseInt(m[2], 16) + 0.114 * parseInt(m[3], 16)) > 140;
-};
-const languageOf = (path) => LANGUAGES[path.split("/").pop().split(".").pop().toLowerCase()];
 const newEditor = (path) => {
   // Folding adds a column of fold marks, which also keeps the code off the line numbers.
-  const options = { readonly: true, line_numbers: true, folding: true, soft_wrap: false, font_family: "Geist Mono", font_size: 12, syntax: isLight() ? SYNTAX_LIGHT : SYNTAX_DARK };
+  const options = { readonly: true, line_numbers: true, folding: true, soft_wrap: false, font_family: "Geist Mono", font_size: 12, syntax: syntaxColors() };
   const language = languageOf(path);
   try { return EditorState.new(language ? { ...options, language } : options); } catch { return EditorState.new(options); }
 };
@@ -1139,6 +1162,9 @@ export default class Board extends View {
   }
   sync(cx) {
     this.runGitJobs(cx);
+    // "Copied" on a card or a pane header ends here, for every copy of the mod.
+    const copied = shared(COPIED_KEY);
+    if (copied && !(Date.now() < copied.until)) setShared(COPIED_KEY, null);
     // A space opened in a new folder makes that folder a project.
     const known = new Set(projects().map(p => p.folder));
     const fresh = [...new Set(spaces().filter(s => s.folder && !s.machine && !known.has(s.folder)).map(s => s.folder))];
@@ -1683,7 +1709,6 @@ export default class Board extends View {
     // An agent in a worktree inside a project (or started from one) shows that project.
     const root = info && (projectRoot(info.folder) ?? projectRoot(info.origin) ?? projectRoot(worktreeHome(info.folder)));
     const project = root && projects().find(p => p.folder === root);
-    const sid = info?.sid ? info.sid.slice(0, 8) : a.address;
     // The card of the agent shown in the workspace below stands out.
     const border = confirming ? C.danger : a.focused ? C.accent : C.line;
     return v_flex().id(`agent-${a.address}`).w_full().flex_none().px(12).py(10).gap(8).rounded(8)
@@ -1692,16 +1717,13 @@ export default class Board extends View {
       .on_click(() => run("agent.focus", { terminal: a.address }))
       .child(h_flex().gap(8).items_center()
         .child(icon(C, a.program, 15))
-        .child(div().text_size(12).font_semibold().text_color(C.ink).flex_none().child(info?.model || a.program.name))
-        .child(div().id(`sid-${a.address}`).px(4).py(1).rounded(4).font_family("Geist Mono").text_size(11).text_color(C.muted)
-          .when(!!info?.sid, el => el.cursor_pointer().hover(s => s.bg(C.selected).text_color(C.ink))
-            .tooltip(`Copy ${info.sid}`)
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              cx.write_to_clipboard(info.sid);
-              notify({ title: "Session id copied", body: info.sid, level: "info", timeout: 2000 });
-            }))
-          .child(sid))
+        // The effort in brackets after the model, as in the status line; on a narrow card it is cut first.
+        .child(h_flex().min_w(0).gap(4).items_center().text_size(12)
+          .child(div().font_semibold().text_color(C.ink).flex_none().child(info?.model || a.program.name))
+          .when(!!info?.model && !!info?.effort, el => el.child(div().min_w(0).truncate().text_color(C.muted).child(`(${info.effort})`))))
+        .child(info?.sid
+          ? sidButton(C, `sid-${a.address}`, info.sid, `card:${a.address}`)
+          : div().id(`sid-${a.address}`).flex_none().px(4).py(1).font_family("Geist Mono").text_size(11).text_color(C.muted).child(a.address))
         .child(div().flex_1())
         .child(iconButton(C, `restart-${a.address}`, "Restart Claude in the same session", "restart", () => restartAgent(a.address)))
         .child(xButton(C, `close-${a.address}`, "Close session", (_e, cx) => this.closeSession(a, info, cx))))
@@ -3729,14 +3751,7 @@ export default class Board extends View {
       .when(!!info && !asking, el => el.child(h_flex().flex_none().gap(6).items_center().font_family("Geist Mono").text_size(11).mr(4)
         // The session id, as on the card: a click copies the whole id.
         .when(!!info.sid && !narrow, el => el
-          .child(div().id(`pane-sid-${p.pane}`).px(4).py(1).rounded(4).text_color(C.muted).cursor_pointer()
-            .hover(s => s.bg(C.selected).text_color(C.ink)).tooltip(`Copy ${info.sid}`)
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              cx.write_to_clipboard(info.sid);
-              notify({ title: "Session id copied", body: info.sid, level: "info", timeout: 2000 });
-            })
-            .child(info.sid.slice(0, 8)))
+          .child(sidButton(C, `pane-sid-${p.pane}`, info.sid, `pane:${p.pane}`))
           .child(div().text_color(C.dim).child("·")))
         .child(div().text_color(ctxColor(C, info.ctx)).child(`${info.ctx}% (${kTokens(info.tokens)})`))
         .when(!narrow, el => el.child(iconButton(C, `compact-${p.pane}`, "Compact the context (/compact)", "compact",
@@ -3744,6 +3759,9 @@ export default class Board extends View {
         .child(vbar(C))
         .child(div().text_color(C.muted).child(`$${info.cost.toFixed(2)}`))
         .when(!narrow, el => el.child(vbar(C)))))
+      // A copy from the ⋮ menu: the menu closes, and "Copied" shows beside ⋮.
+      .when(!!p && narrow && !asking && copiedAt(`pane:${p?.pane}`), el => el.child(div().flex_none().text_size(11).font_semibold()
+        .text_color(theme().done).child("Copied")))
       .when(!!p && narrow && !asking, el => el.child(iconButton(C, `pane-more-${p.pane}`, "More", "more",
         () => {
           const rows = 3 + (info ? 1 : 0) + (info?.sid ? 1 : 0) + (p.terminal ? 1 : 0) + (agent ? 1 : 0);
@@ -4021,8 +4039,13 @@ export default class Board extends View {
           .text_size(12).font_semibold().text_color(C.card)
           .on_click(() => { run("pane.close", { pane }); close(); }).child("Close")));
     return box
-      .when(!!info?.sid, el => el.child(item("panemenu-sid", `Copy session id ${info.sid.slice(0, 8)}`, "copy",
-        (cx) => { copyText(cx, info.sid); close(); })))
+      // Off while the pane header says "Copied".
+      .when(!!info?.sid, el => el.child(copiedAt(`pane:${pane}`)
+        ? h_flex().id("panemenu-sid").h(32).px(10).gap(10).items_center().rounded(6).text_size(13).text_color(C.dim)
+          .child(div().size(14).flex_none().child(svg(`mods/${MOD}/icons/copy.svg`).size(14).text_color(C.dim)))
+          .child(`Copy session id ${info.sid.slice(0, 8)}`)
+        : item("panemenu-sid", `Copy session id ${info.sid.slice(0, 8)}`, "copy",
+          (cx) => { copySid(cx, info.sid, `pane:${pane}`); close(); })))
       .when(!!info, el => el.child(item("panemenu-compact-ask", "Compact the context…", "compact",
         (cx) => { this.compacting = true; cx.notify(); })))
       .child(item("panemenu-right", "Split right", "split-right", () => { splitPane(pane, "right"); close(); }))

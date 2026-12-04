@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code statusLine hook for Corral, the Herdr agent board.
 
-Prints one line: model | context | cost | [folder]. Saves the statusline JSON
+Prints one line: model (effort) | context | cost | [folder]. Saves the statusline JSON
 of this session to ~/.cache/corral/sessions/<claude pid>.json, so the
 corral mod can show the session id, limits and the rest on the session's card.
 
@@ -46,8 +46,11 @@ def color_by_pct(pct: float) -> str:
 def render(data: dict) -> str:
     segments = []
     model = (data.get("model") or {}).get("display_name") or ""
+    effort = (data.get("effort") or {}).get("level")
     if model:
-        segments.append(f"{GREEN}{model}{RESET}")
+        # The effort level (low … max) in brackets after the model, dimmed.
+        suffix = f" {DIM}({effort}){RESET}" if isinstance(effort, str) and effort else ""
+        segments.append(f"{GREEN}{model}{RESET}{suffix}")
     ctx_obj = data.get("context_window") or {}
     ctx = ctx_obj.get("used_percentage")
     if ctx is not None:

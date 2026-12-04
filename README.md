@@ -35,7 +35,7 @@ The cards read the JSON that Claude Code sends to its statusline. Set the hook i
 }
 ```
 
-The hook prints one line (`model | context | cost | [folder]`) and saves the JSON to `~/.cache/corral/sessions/<claude pid>.json`. The mod matches each file to its terminal by the terminal's foreground pid. Without the hook the board still works; the cards say that no session data is available yet.
+The hook prints one line (`model (effort) | context | cost | [folder]`, for example `Opus 5.5 (xhigh) | Context: 12% (40k) | $1.20 | [corral]`) and saves the JSON to `~/.cache/corral/sessions/<claude pid>.json`. The mod matches each file to its terminal by the terminal's foreground pid. Without the hook the board still works; the cards say that no session data is available yet.
 
 Claude Code runs one `statusLine` command. To keep a status line of your own, name its command in `CORRAL_STATUSLINE_CHAIN`:
 
@@ -106,7 +106,8 @@ The view switch at the top changes what the top area shows: Board, Files, Log or
 
 ![Board](docs/images/board.png)
 
-- **Columns:** Needs you, Working, Done, Idle. A card shows the model, the session id (click to copy), the task, context use with tokens, the project, the cost and the time in this status. An agent in a worktree of a project shows that project; outside a saved project the card shows the repository folder, not the worktree. The focused agent's card is outlined. A session that has done work asks before it closes. ↺ restarts the agent: Claude starts again on the same session (`claude --resume`) beside it, in its folder, and the old pane closes.
+- **Columns:** Needs you, Working, Done, Idle. A card shows the model with its effort level in brackets (`Opus 5.5 (xhigh)`, as in the status line), the session id, the task, context use with tokens, the project, the cost and the time in this status. An agent in a worktree of a project shows that project; outside a saved project the card shows the repository folder, not the worktree. The focused agent's card is outlined. A session that has done work asks before it closes. ↺ restarts the agent: Claude starts again on the same session (`claude --resume`) beside it, in its folder, and the old pane closes.
+- **Session id:** a click on it, on a card or in a pane header, copies the whole id. "Copied" shows in its place for 2 seconds, with no toast; until then another click does nothing.
 - **Context colors:** green below 50%, yellow from 50%, red from 80%, as in the statusline. The 5-hour and 7-day plan limits in the header use the same colors and show the reset time. A window whose reset time has passed shows 0%. The pills always show the latest limits a session reported.
 - **Filters:** "All projects" and "All statuses" open lists with checkboxes. A status you leave out hides its column.
 - **+ Agent** starts Claude at the right end of the shown tab (right of its last terminal), at the root of its project. With no terminal in the tab, it opens a new tab. New agents and terminals never start in a worktree: "+ Agent", "+ Terminal", split right and split down start at the project root (outside a saved project, at the root of the git repository).
@@ -131,7 +132,7 @@ The bar under the board holds the plain terminals of the active space as chips: 
 
 ![Terminals folded](docs/images/board-collapsed.png)
 
-Each pane header shows the status, the agent's task as on its card (the model is in the tooltip; a long task ends in an ellipsis), the session id (click to copy), the context use, a compact button that sends `/compact` after you confirm, the cost, split right, split down, move to its own tab (in its project's space when one is open), restart (as ↺ on the card) and close. Closing an agent that has done work asks first, as its card does; one that has not started closes at once. In a pane narrower than 640 px the session id and the buttons move into a ⋮ menu.
+Each pane header shows the status, the agent's task as on its card (the model is in the tooltip; a long task ends in an ellipsis), the session id (click to copy, as on the card), the context use, a compact button that sends `/compact` after you confirm, the cost, split right, split down, move to its own tab (in its project's space when one is open), restart (as ↺ on the card) and close. Closing an agent that has done work asks first, as its card does; one that has not started closes at once. In a pane narrower than 640 px the session id and the buttons move into a ⋮ menu; Copy session id there shows "Copied" beside ⋮.
 
 ![Narrow pane header](docs/images/pane-narrow.png)
 
@@ -145,7 +146,7 @@ Files, Log and Changes follow one agent. Two pickers in the header choose it: th
 
 ![Files](docs/images/files.png)
 
-The agent's folder as a tree with git marks (M, A, D), read again every 4 seconds while Files is open, and a read-only code view with syntax colors and text selection. What git ignores (`node_modules`, `dist`, `.env`…) shows dimmed; names in Settings → Files (`.DS_Store` and others by default) do not show at all. A picture (PNG, JPEG, GIF, WebP, BMP, ICO, SVG) shows as a picture, at its own size or fitted to the panel, with its size in pixels; an SVG can also be opened as text. Right-click a row, or press ⌘⇧C / ⌥⇧C (Ctrl+Shift+C / Alt+Shift+C on Linux and Windows), to copy the relative or absolute path. Drag the divider to resize the tree; each agent keeps its own width. The worktree picker shows another worktree of the same repository.
+The agent's folder as a tree with git marks (M, A, D), read again every 4 seconds while Files is open, and a read-only code view with syntax colors and text selection. The code view picks the language by the file's extension and takes its colors from the theme, as Herdr's own Files panel does; TypeScript shows with the JavaScript colors. What git ignores (`node_modules`, `dist`, `.env`…) shows dimmed; names in Settings → Files (`.DS_Store` and others by default) do not show at all. A picture (PNG, JPEG, GIF, WebP, BMP, ICO, SVG) shows as a picture, at its own size or fitted to the panel, with its size in pixels; an SVG can also be opened as text. Right-click a row, or press ⌘⇧C / ⌥⇧C (Ctrl+Shift+C / Alt+Shift+C on Linux and Windows), to copy the relative or absolute path. Drag the divider to resize the tree; each agent keeps its own width. The worktree picker shows another worktree of the same repository.
 
 ![File history](docs/images/files-history.png)
 

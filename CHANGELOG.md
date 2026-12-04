@@ -2,6 +2,13 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.19
+
+- Files: TypeScript files (`.ts`, `.tsx`) show with syntax colors. The code view picks the language by the file's extension, as Herdr's own Files panel does, so more file types get colors (`.xml`, `.php`, `.scss`, `.vue`, `Makefile` and others).
+- Files: code colors come from the theme, as in Herdr's own Files panel.
+- Cards and the status line show the effort level after the model: `Opus 5.5 (xhigh)`.
+- Copying a session id shows "Copied" in its place for 2 seconds, on the card or in the pane header, in place of a toast. Until then another click does nothing.
+
 ## 0.1.18
 
 - Telegram: a message the agent got shows 👀.
