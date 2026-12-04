@@ -2,6 +2,11 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.20
+
+- Board: "Follow project" beside the project filter makes the board show only the project picked at the top, and follow it when you pick another. While it is on, the project filter does not open.
+- Board: the status filter is gone; the board always shows all four columns.
+
 ## 0.1.19
 
 - Files: TypeScript files (`.ts`, `.tsx`) show with syntax colors. The code view picks the language by the file's extension, as Herdr's own Files panel does, so more file types get colors (`.xml`, `.php`, `.scss`, `.vue`, `Makefile` and others).

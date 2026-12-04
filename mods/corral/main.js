@@ -353,7 +353,7 @@ const gitBusy = async (name, label, work) => {
 // Dropdowns open from a button. A press on that button while its dropdown is open closes the dropdown
 // as a press outside it, and the click that follows would open it again: within this time it doesn't.
 const POPUP_REOPEN_MS = 400;
-const DROPDOWNS = new Set(["panemenu", "spaces", "projectfilter", "statusfilter", "worktrees", "agents", "agentprojects", "logfilter"]);
+const DROPDOWNS = new Set(["panemenu", "spaces", "projectfilter", "worktrees", "agents", "agentprojects", "logfilter"]);
 const dropdownKey = (p) => `${p?.role}:${p?.field ?? ""}`;
 const openDropdown = (spec) => {
   const closed = shared(POPUP_CLOSED_KEY);
@@ -460,8 +460,13 @@ const resetText = (resetsAt) => {
   return resetsAt * 1000 - Date.now() < 86400000 ? clock : `${DAYS[d.getDay()]} ${clock}`;
 };
 
-// projects / statuses: null shows all; a list shows only those project folders / status keys.
-const filter = () => ({ projects: null, statuses: null, ...(shared(FILTER_KEY) ?? {}) });
+// projects: null shows all; a list shows only those project folders.
+// follow: the board shows only the project picked at the top (the shown space's); `projects` waits until it is off.
+// The status filter is gone: a `statuses` an older version saved is dropped.
+const filter = () => {
+  const { statuses: _gone, ...saved } = shared(FILTER_KEY) ?? {};
+  return { projects: null, follow: false, ...saved };
+};
 const setFilter = (change) => setShared(FILTER_KEY, { ...filter(), ...change });
 const projects = () => shared(PROJECTS_KEY) ?? [];
 const live = () => shared(LIVE_KEY) ?? { sessions: {}, limits: [] };
@@ -493,13 +498,19 @@ const projectAgents = () => targetProject()?.agents ?? agents();
 // An explicit height for the project picker's list: without one its scroll list (flex_1) collapses to nothing.
 const agentProjectsHeight = () => Math.min(POPUP_MAX, 40 + Math.max(1, agentProjects().length) * (PROJECT_ROW_H + 2) + 12);
 const checkListHeight = (n) => Math.min(POPUP_MAX, 60 + (n + 1) * 46);
-// The board shows the columns of the picked statuses only.
-const shownStates = () => states().filter(s => !filter().statuses || filter().statuses.includes(s.key));
+// The project picked at the top: the row of the shown space's folder (a space's folder is a saved project).
+const followedProject = (active, all = agents()) => active ? projectRows(all).find(r => r.folder === active.folder) ?? null : null;
 const visibleAgents = (active) => {
   const f = filter();
   const all = agents();
+  if (f.follow) {
+    // Follow project: that project's agents; a space with no project row (a remote one) shows its own agents.
+    const row = followedProject(active, all);
+    const keep = row ? new Set(row.agents.map(a => a.address)) : null;
+    return all.filter(a => keep ? keep.has(a.address) : !!active && a.space === active.id);
+  }
   const shown = f.projects && new Set(projectRows(all).filter(r => f.projects.includes(r.folder)).flatMap(r => r.agents.map(a => a.address)));
-  return all.filter(a => (!shown || shown.has(a.address)) && (!f.statuses || f.statuses.includes(a.status)));
+  return all.filter(a => !shown || shown.has(a.address));
 };
 // One row per folder: saved projects, then folders of agents outside them.
 // Each agent counts once, in the deepest folder that holds it. Rows with agents go first, then open ones.
@@ -1779,12 +1790,17 @@ export default class Board extends View {
           g[0].toUpperCase() + g.slice(1), C.fable, wash(C.fable, C))))
         .child(this.gearButton(C)))
       .when(v === "board", el => el.child(h_flex().gap(8).items_center()
-        .child(chip(C, "chip-projects", projectLabel + "  ▾", !!f.projects,
-          () => openDropdown({ mod: MOD, props: { role: "projectfilter" }, kind: "popup", width: 380,
-            height: checkListHeight(withAgents.length), at: { x: 24, y: row2Y() } })))
-        .child(chip(C, "chip-statuses", this.statusFilterLabel() + "  ▾", !!f.statuses,
-          () => openDropdown({ mod: MOD, props: { role: "statusfilter" }, kind: "popup", width: 300,
-            height: checkListHeight(states().length), at: { x: Math.round(59 + projectLabel.length * 5.5), y: row2Y() } })))
+        // While Follow project is on, the project filter is off: it names the followed project and does not open.
+        .child(f.follow
+          ? h_flex().id("chip-projects").h(28).px(11).gap(7).items_center().rounded(6).flex_none().bg(C.card).border(1)
+            .border_color(C.line).text_size(11).text_color(C.dim).opacity(0.6)
+            .tooltip("Follow project is on: the board shows the project picked at the top")
+            .child((followedProject(active)?.name ?? active?.name ?? "No project") + "  ▾")
+          : chip(C, "chip-projects", projectLabel + "  ▾", !!f.projects,
+            () => openDropdown({ mod: MOD, props: { role: "projectfilter" }, kind: "popup", width: 380,
+              height: checkListHeight(withAgents.length), at: { x: 24, y: row2Y() } })))
+        .child(chip(C, "chip-follow", "Follow project", !!f.follow, () => setFilter({ follow: !f.follow }))
+          .tooltip(f.follow ? "Show the agents of every project again" : "Show only the agents of the project picked at the top"))
         .child(div().flex_1())
         .child(h_flex().gap(6).items_center().flex_none().text_size(11).text_color(C.muted)
           .child(dot(theme().done, 6)).child(`${list.length} agents across ${withAgents.length} projects`))
@@ -3381,20 +3397,9 @@ export default class Board extends View {
     const names = withAgents.filter(r => picked.includes(r.folder)).map(r => r.name);
     return names.length === 0 ? "No projects" : names.length === 1 ? names[0] : `${names.length} projects`;
   }
-  statusFilterLabel() {
-    const picked = filter().statuses;
-    if (!picked) return "All statuses";
-    const names = states().filter(s => picked.includes(s.key)).map(s => s.label);
-    return names.length === 0 ? "No statuses" : names.length === 1 ? names[0] : `${names.length} statuses`;
-  }
   projectFilterPopup(C) {
     return this.checkList(C, "PROJECTS WITH AGENTS", "projects",
       agentProjects().map(r => ({ key: r.folder, name: r.name, sub: tilde(r.folder) || "~", count: r.agents.length })));
-  }
-  statusFilterPopup(C) {
-    const all = agents();
-    return this.checkList(C, "STATUSES", "statuses", states().map(s => ({ key: s.key, name: s.label, color: s.color,
-      count: all.filter(a => a.status === s.key).length })));
   }
   // A filter list with a checkbox per item. Checking every item goes back to "all", so new items show too.
   checkList(C, title, field, list) {
@@ -4229,7 +4234,6 @@ export default class Board extends View {
     if (role === "agentprojects") return this.agentProjectsPopup(C);
     if (role === "worktrees") return this.worktreesPopup(C);
     if (role === "projectfilter") return this.projectFilterPopup(C);
-    if (role === "statusfilter") return this.statusFilterPopup(C);
     if (role === "pathmenu") return this.pathMenu(C);
     if (role === "projectmenu") return this.projectMenu(C);
     if (role === "panemenu") return this.paneMenu(C);
@@ -4243,7 +4247,7 @@ export default class Board extends View {
     const list = visibleAgents(active);
     const sessions = live().sessions;
     setAgentOrder(STATES.flatMap(s => list.filter(a => a.status === s.key).map(a => a.address)));
-    return h_flex().size_full().px(24).py(16).gap(16).bg(C.bg).children(shownStates().map(state => {
+    return h_flex().size_full().px(24).py(16).gap(16).bg(C.bg).children(states().map(state => {
       const cards = list.filter(a => a.status === state.key);
       return v_flex().flex_1().min_w(0).h_full().gap(10)
         .child(h_flex().h(26).flex_none().items_center().gap(8).px(2)
