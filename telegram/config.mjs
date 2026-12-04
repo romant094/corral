@@ -16,7 +16,19 @@ export function paths(env = process.env) {
     inbox: join(dir, "inbox"),
     log: join(dir, "telegram.log"),
     topics: join(dir, "telegram-topics.json"),
+    // Corral's saved projects, written by the mod: /new offers those whose space is closed.
+    projects: join(dir, "projects.json"),
   };
+}
+
+// The saved projects as [{ name, folder }]. A missing or broken file is no projects.
+export async function loadProjects(file) {
+  let list;
+  try { list = JSON.parse(await readFile(file, "utf8")); } catch { return []; }
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter(p => typeof p?.folder === "string" && p.folder.startsWith("/"))
+    .map(p => ({ name: typeof p.name === "string" && p.name ? p.name : p.folder.split("/").filter(Boolean).pop() ?? p.folder, folder: p.folder }));
 }
 
 export class ConfigError extends Error {

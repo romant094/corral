@@ -2,6 +2,10 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.21
+
+- Telegram: `/new` also lists your saved projects whose space is closed, marked `· not open`. A press opens a space for the project in Herdr and starts Claude there.
+
 ## 0.1.20
 
 - Board: "Follow project" beside the project filter makes the board show only the project picked at the top, and follow it when you pick another. While it is on, the project filter does not open.

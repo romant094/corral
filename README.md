@@ -196,7 +196,7 @@ A topic belongs to a Claude session, not to a terminal. A session that goes on e
 
 | Command | Where | What it does |
 |---|---|---|
-| `/new` | root topic | buttons with your workspaces; a press starts Claude there, to the right of the workspace's agents |
+| `/new` | root topic | buttons with your workspaces, then your saved projects that are not open (`· not open`); a press starts Claude there, to the right of the workspace's agents, and opens a space first for a project that is not open |
 | `/status` | root topic | all agents, their status and a link to their topic |
 | `/status` | agent topic | this agent, as its card: status, model, context, cost, folder |
 | `/clear` | root topic | delete the topics of ended agents and the bot's topics with no agent, such as those left after Clear all in the settings (also **Clear all** under the dashboard) |

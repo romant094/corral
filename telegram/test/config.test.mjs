@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   paths, validateSettings, loadSettings, loadState, saveState, emptyState, ConfigError, IncompleteError,
-  rememberChat, rememberTopic, trimLog,
+  rememberChat, rememberTopic, trimLog, loadProjects,
 } from "../config.mjs";
 
 const good = { token: "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ_-abc", chat_id: -1001234567890, root_topic_id: null, owner_ids: [42] };
@@ -15,6 +15,19 @@ test("paths follow HERDR_APP_HOME", () => {
   assert.equal(p.settings, "/x/corral/telegram.json");
   assert.equal(p.state, "/x/corral/telegram-state.json");
   assert.equal(paths({ HOME: "/h" }).dir, "/h/.config/herdr-app/corral");
+  assert.equal(p.projects, "/x/corral/projects.json");
+});
+
+test("loadProjects keeps whole entries; a missing or broken file is no projects", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "projects-"));
+  const file = join(dir, "projects.json");
+  assert.deepEqual(await loadProjects(file), []);
+  await writeFile(file, "{not json");
+  assert.deepEqual(await loadProjects(file), []);
+  await writeFile(file, JSON.stringify([
+    { name: "a", folder: "/p/a" }, { folder: "/p/b" }, { name: "c", folder: "relative" }, null, { name: "d" },
+  ]));
+  assert.deepEqual(await loadProjects(file), [{ name: "a", folder: "/p/a" }, { name: "b", folder: "/p/b" }]);
 });
 
 test("valid settings pass and root_topic_id defaults to null", () => {

@@ -1180,6 +1180,13 @@ export default class Board extends View {
     const known = new Set(projects().map(p => p.folder));
     const fresh = [...new Set(spaces().filter(s => s.folder && !s.machine && !known.has(s.folder)).map(s => s.folder))];
     if (fresh.length) setShared(PROJECTS_KEY, [...projects(), ...fresh.map(folder => ({ name: baseName(folder), folder }))]);
+    // The Telegram bridge's /new offers the projects whose space is closed: it reads them from this file.
+    const list = JSON.stringify(projects().map(p => ({ name: p.name, folder: p.folder })));
+    if (list !== this.projectsFile && !checking()) {
+      this.projectsFile = list;
+      const dir = tgFiles().dir;
+      fs.mkdir(dir, { recursive: true }).then(() => fs.writeFile(`${dir}/projects.json`, `${list}\n`)).catch(() => {});
+    }
     const folder = viewFolder();
     if (folder !== this.folder) {
       this.folder = folder;

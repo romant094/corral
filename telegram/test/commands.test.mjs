@@ -9,12 +9,12 @@ import { world, term, settings } from "./helpers.mjs";
 
 const tick = () => new Promise(r => setTimeout(r, 5));
 
-async function setup({ terminals = [term("t1")], screen = "" } = {}) {
+async function setup({ terminals = [term("t1")], screen = "", projects = [] } = {}) {
   const w = world({ terminals: [], screen });
   const sync = makeSync({ ...w, throttleMs: 0, blockedDelayMs: 0, replyRetryMs: 0, sessionRetryMs: 0 });
   const dashboard = { refresh: () => { w.refreshed = (w.refreshed ?? 0) + 1; } };
   const inbox = await mkdtemp(join(tmpdir(), "inbox-"));
-  const commands = makeCommands({ ...w, sync, dashboard, inbox, noticeMs: 10 });
+  const commands = makeCommands({ ...w, sync, dashboard, inbox, noticeMs: 10, projects: async () => projects });
   for (const c of w.herd.apply({ terminals })) await sync.handle(c);
   w.api.calls.length = 0;
   const topic = w.state.agents.t1?.topic_id;
@@ -108,6 +108,28 @@ test("/new lists spaces; a press starts Claude there", async () => {
   assert.match(s.api.of("createForumTopic").at(-1).params.name, /^\[notes\] starting$/);
   await s.press(kb[1][0].callback_data);
   assert.equal(s.api.of("answerCallbackQuery").at(-1).params.text, "This button has expired.");
+});
+
+test("/new lists saved projects whose space is closed; a press opens a space there", async () => {
+  const s = await setup({ projects: [{ name: "gmail", folder: "/p/gmail" }, { name: "old", folder: "/p/old" }] });
+  await s.commands.handle(s.msg("/new", { thread: null }));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard;
+  // An open space once, as a space; a closed one after the open ones.
+  assert.deepEqual(kb.map(r => r[0].text), ["gmail", "notes", "old · not open"]);
+  await s.press(kb[2][0].callback_data);
+  // No space id: Herdr.app opens a new space for the terminal.
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: null, name: "old", folder: "/p/old" }, null]);
+  assert.match(s.api.of("createForumTopic").at(-1).params.name, /^\[old\] starting$/);
+});
+
+test("/new: a project whose space opened after the list goes into that space", async () => {
+  const s = await setup({ projects: [{ name: "old", folder: "/p/old" }] });
+  await s.commands.handle(s.msg("/new", { thread: null }));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard;
+  const spaces = s.hc.spaces;
+  s.hc.spaces = async () => [...await spaces(), { id: "spO", name: "old", folder: "/p/old", tabs: [{ id: "tbO1", root: {} }] }];
+  await s.press(kb[2][0].callback_data);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spO", name: "old", folder: "/p/old" }, "tbO1"]);
 });
 
 test("option button sends the digit once; stale press does nothing", async () => {

@@ -88,6 +88,7 @@ export const STALE_SECONDS = 120;
 export function makeCommands({
   api, hc, settings, state, save, herd, sync, buttons, dashboard, inbox, log, registry = makeRegistry(),
   bot = null, nowSec = () => Date.now() / 1000, session = async () => null, noticeMs = 5000,
+  projects = async () => [],
 }) {
   const chat_id = settings.chat_id;
   const owners = new Set(settings.owner_ids);
@@ -128,10 +129,18 @@ export function makeCommands({
   async function onRootCommand(msg, cmd) {
     if (cmd.name === "new") {
       const spaces = (await hc.spaces()).filter(s => s.folder);
-      if (!spaces.length) return reply(msg, "No workspaces in Herdr.");
-      const rows = spaces.map(s => [{ text: s.name || s.folder, callback_data: buttons.register({
-        type: "new", space: { id: s.id, name: s.name, folder: s.folder }, tab: tabFor(s, (t) => !!herd.get(t)),
-      }) }]);
+      // Corral's saved projects whose space is closed: a press opens a space there.
+      const open = new Set(spaces.map(s => s.folder));
+      const closed = (await projects()).filter(p => !open.has(p.folder));
+      if (!spaces.length && !closed.length) return reply(msg, "No workspaces in Herdr.");
+      const rows = [
+        ...spaces.map(s => [{ text: s.name || s.folder, callback_data: buttons.register({
+          type: "new", space: { id: s.id, name: s.name, folder: s.folder }, tab: tabFor(s, (t) => !!herd.get(t)),
+        }) }]),
+        ...closed.map(p => [{ text: `${p.name} · not open`, callback_data: buttons.register({
+          type: "new", space: { id: null, name: p.name, folder: p.folder }, tab: null,
+        }) }]),
+      ];
       return reply(msg, "Start Claude in which workspace?", { reply_markup: { inline_keyboard: rows } });
     }
     if (cmd.name === "clear") return askClear(msg);
@@ -345,17 +354,26 @@ export function makeCommands({
         await answer(q);
         const name = escapeHtml(entry.space.name || entry.space.folder);
         await edit(q, `Starting Claude in <b>${name}</b>…`);
+        let { space, tab } = entry;
+        // A closed project's space may have opened since the list: Claude goes there, not into a second space.
+        if (!space.id) {
+          const now = (await hc.spaces().catch(() => [])).find(s => s.folder === space.folder);
+          if (now) {
+            space = { id: now.id, name: now.name, folder: now.folder };
+            tab = tabFor(now, (t) => !!herd.get(t));
+          }
+        }
         let started;
         try {
-          started = await hc.startClaude(entry.space, entry.tab);
+          started = await hc.startClaude(space, tab);
         } catch (err) {
           return edit(q, `⚠️ Claude did not start in <b>${name}</b>: ${escapeHtml(err.message)}`);
         }
         await edit(q, `Started Claude in <b>${name}</b>.`);
         // Its topic now, before Claude reports anything: a first question lands there.
         return sync.starting(herd.live(started.address) ?? {
-          address: started.address, cwd: entry.space.folder, title: "",
-          project: projectOf(`${entry.space.name} / `, entry.space.folder),
+          address: started.address, cwd: space.folder, title: "",
+          project: projectOf(`${space.name} / `, space.folder),
         });
       }
       default:

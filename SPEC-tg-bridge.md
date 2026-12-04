@@ -82,6 +82,9 @@ Verified on this Mac (hc 0.1.21):
   `/close` uses both.
 - A terminal labelled with an existing `herdr.tab` goes into that tab, to the
   right of its panes (checked 2026-11-16). `/new` uses this.
+- A terminal labelled with a `herdr.space` id Herdr.app has not seen gets a
+  new space with that id, named after the terminal's folder (checked
+  2026-12-04). `/new` uses this for a project whose space is closed.
 - Claude Code started in a folder it does not trust yet shows "Do you trust
   this folder?" and reports no status until it is answered.
 - `hc events --json` lines after the snapshot are JSON-RPC notifications:
@@ -297,7 +300,7 @@ the inbox folder.
 
 | Input | Action |
 |---|---|
-| `/new` | one inline button per space from `doc.get herdr-app`. A press starts `claude` in that space, to the right of the panes of its tab that holds Claude agents (else its first tab; with no tab, a new one), and answers `Started Claude in <space>`. Its topic is made at once, named `[project] starting`. Until Claude reports a status the bridge reads the screen every 5 s (for 5 min) and posts a question it finds (such as "trust this folder?") with its buttons. A terminal that ends before that gets the ended path. |
+| `/new` | one inline button per space from `doc.get herdr-app`, then one per saved Corral project with no open space (`corral/projects.json`, written by the mod), labelled `<name> · not open`. A press on such a project starts `claude` with a new space id, so Herdr.app opens a space for it; if a space opened in that folder since the list, it goes there. A press on a space starts `claude` in that space, to the right of the panes of its tab that holds Claude agents (else its first tab; with no tab, a new one), and answers `Started Claude in <space>`. Its topic is made at once, named `[project] starting`. Until Claude reports a status the bridge reads the screen every 5 s (for 5 min) and posts a question it finds (such as "trust this folder?") with its buttons. A terminal that ends before that gets the ended path. |
 | `/status` | each live agent: emoji, topic name, time in the current state, link to its topic. |
 | `/clear` | `Delete N topics of ended agents and M topics with no agent?` (each part only when not 0) with **Delete all** / **Cancel**. "With no agent": topics in the registry that neither `agents` nor `ended` holds. Delete all → `deleteForumTopic` for each of them still clearable, then `Deleted N topics`. With none: `Nothing to clear`. Topics made before the registry are not found: delete them by hand. |
 | `/help` | the command list for this topic |

@@ -94,3 +94,12 @@ test("startClaude labels a fresh tab in the space", async () => {
   assert.ok(a.some(x => /^herdr\.tab=tb[0-9a-f]{32}$/.test(x)));
   assert.equal(a.at(-1), "claude");
 });
+
+test("startClaude with no space id labels a fresh space", async () => {
+  const rec = [];
+  const hc = makeHc({ spawnImpl: fakeSpawn(rec, { stdout: '{"address":"t5"}' }) });
+  await hc.startClaude({ id: null, folder: "/p/old" });
+  const a = rec[0].args;
+  assert.ok(a.some(x => /^herdr\.space=sp[0-9a-f]{32}$/.test(x)));
+  assert.ok(a.some(x => /^herdr\.tab=tb[0-9a-f]{32}$/.test(x)));
+});
