@@ -47,6 +47,9 @@ reads them after wake-up.
 13. The agent gets my message: the message gets 👀. While the agent works, one
     line in its topic shows the time, the step and the current tool call. When
     the turn ends, the line says how: done, waiting, stopped or ended.
+14. In an agent's topic I record a voice message or a video note. The bridge
+    transcribes it on this Mac, posts the text under it, and handles the text
+    as if I had typed it.
 
 ## Tech Stack
 
@@ -122,6 +125,7 @@ telegram/
   status.mjs        the status line of a turn: post, edit, sum up
   transcript.mjs    the last reply and the current turn from the session transcript
   commands.mjs      /new /status /stop /close /clear /help and plain text routing
+  voice.mjs         voice messages and video notes to text: ffmpeg, then whisper-cli
   config.mjs        read and validate telegram.json, read/write telegram-state.json
   test/*.test.mjs   node:test unit tests with fakes for Telegram and hc
 ```
@@ -275,6 +279,7 @@ topics of `agents` and `ended`.
 | `/stop` | `hc keys <t> esc`; reply `⏹ sent esc` |
 | `/close` | question with **End & close topic** / **End & delete topic** / **Cancel** buttons. Close → `hc kill <t>`, then the ended path above. Delete → `hc kill <t>`, then `deleteForumTopic`, no `ended` entry. |
 | photo or document, optional caption | download with `getFile` into `$HERDR_APP_HOME/corral/inbox/<address>/<time>-<name>`, then `hc put <t> <file>`; `hc send <t> "<caption> <path>"` with the path `hc put` printed. Photos take the largest size. Over 20 MB: refused with the limit. While `blocked`: refused like text. |
+| voice message or video note | download with `getFile`, convert with `ffmpeg` to 16 kHz mono WAV, transcribe with `whisper-cli` (model `WHISPER_MODEL`, default `~/.cache/whisper/ggml-large-v3-turbo-q5_0.bin`; language `WHISPER_LANGUAGE`, default `auto`). The text is posted as a reply `🎙 <text>` without sound, then handled as plain text (see above). No speech: `⚠️ No speech was recognised`. A missing tool or model: `⚠️ Not delivered: <reason>`. `whisper-cli` runs once per message and exits, so the model is not kept in memory. Telegram's own transcription (the →A button) is not in the Bot API. |
 | `/status` | this agent only, as its Corral card: name, status and time in it, model, context, cost, folder |
 | `/help` | the commands of an agent topic |
 | `/new`, `/clear` | hint: use the root topic |
@@ -397,8 +402,8 @@ export async function call(token, method, params = {}) {
 - Agent kinds other than Claude Code in `/new` and in sync: keep V1 small.
 - Multi-select dialogs (toggle and submit): single-choice buttons and text
   replies cover the pilot.
-- Voice, audio and video to the agent, files from the agent to Telegram:
-  not needed for the first pilot.
+- Audio files and videos to the agent (other than voice messages and video
+  notes), files from the agent to Telegram: not needed for the first pilot.
 - Automatic cleanup of the inbox folder: files stay until removed by hand.
 - `/git`, `/diff`, quota lines, quiet hours, sharing an agent: nice to have later.
 - Token in Keychain or other protection: the user's MVP decision.

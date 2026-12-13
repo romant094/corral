@@ -9,12 +9,12 @@ import { world, term, settings } from "./helpers.mjs";
 
 const tick = () => new Promise(r => setTimeout(r, 5));
 
-async function setup({ terminals = [term("t1")], screen = "", projects = [] } = {}) {
+async function setup({ terminals = [term("t1")], screen = "", projects = [], transcribe = async () => "fix the bug" } = {}) {
   const w = world({ terminals: [], screen });
   const sync = makeSync({ ...w, throttleMs: 0, blockedDelayMs: 0, replyRetryMs: 0, sessionRetryMs: 0 });
   const dashboard = { refresh: () => { w.refreshed = (w.refreshed ?? 0) + 1; } };
   const inbox = await mkdtemp(join(tmpdir(), "inbox-"));
-  const commands = makeCommands({ ...w, sync, dashboard, inbox, noticeMs: 10, projects: async () => projects });
+  const commands = makeCommands({ ...w, sync, dashboard, inbox, noticeMs: 10, projects: async () => projects, transcribe });
   for (const c of w.herd.apply({ terminals })) await sync.handle(c);
   w.api.calls.length = 0;
   const topic = w.state.agents.t1?.topic_id;
@@ -284,4 +284,30 @@ test("the bot's own service messages (a topic made, renamed, closed) are dropped
   await s.commands.handle(m);
   assert.deepEqual(s.logs.filter(l => /ignored/.test(l)), []);
   assert.equal(s.api.calls.length, 0);
+});
+
+test("a voice message goes to the agent as text, and its text is posted in the topic", async () => {
+  const heard = [];
+  const s = await setup({ transcribe: async (bytes, name, seconds) => { heard.push([name, seconds]); return "fix the <b> bug"; } });
+  await s.commands.handle(s.msg(undefined, { more: { voice: { file_id: "v", file_size: 100, duration: 4 } } }));
+  assert.deepEqual(heard, [["voice.ogg", 4]]);
+  assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", "fix the <b> bug"]);
+  assert.equal(s.api.of("sendMessage").at(-1).params.text, "🎙 <i>fix the &lt;b&gt; bug</i>");
+  assert.equal(s.api.of("setMessageReaction").length, 1);
+});
+
+test("a video note is transcribed too; while blocked a spoken key presses it", async () => {
+  const s = await setup({ terminals: [term("t1", "blocked")], transcribe: async () => "2" });
+  await s.commands.handle(s.msg(undefined, { more: { video_note: { file_id: "v", file_size: 100, duration: 2 } } }));
+  assert.deepEqual(s.hc.calls.at(-1), ["keys", "t1", "2"]);
+});
+
+test("a voice message with no speech or a failed transcription is not delivered", async () => {
+  const s = await setup({ transcribe: async () => "" });
+  await s.commands.handle(s.msg(undefined, { more: { voice: { file_id: "v", file_size: 100 } } }));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /No speech/);
+  const f = await setup({ transcribe: async () => { throw new Error("whisper-cli is not installed"); } });
+  await f.commands.handle(f.msg(undefined, { more: { voice: { file_id: "v", file_size: 100 } } }));
+  assert.match(f.api.of("sendMessage").at(-1).params.text, /Not delivered: whisper-cli is not installed/);
+  assert.equal(s.hc.calls.length + f.hc.calls.length, 0);
 });

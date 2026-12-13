@@ -6,6 +6,7 @@ import { parseChoices } from "./dialog.mjs";
 import { dialogKey } from "./agents.mjs";
 import { projectOf } from "./herdr.mjs";
 import { handleFile, deliverFile, fileOf, repliedTo, replyContext, MAX_BYTES } from "./files.mjs";
+import { voiceOf, makeTranscriber } from "./voice.mjs";
 
 // The bot's "≡" menu. Telegram has no per-topic menu, so each command says where it works.
 export const COMMANDS = [
@@ -46,6 +47,7 @@ const HELP_AGENT = [
   "<b>Agent topic</b>",
   "Text — a prompt for the agent. While it waits at a dialog: 1…9, y, n, enter, esc, or the buttons.",
   "Photo or file — saved and passed to the agent with your caption.",
+  "Voice message or video note — transcribed on this Mac and sent as text.",
   "/status — this agent: status, model, context, cost",
   "/stop — stop the current turn (Esc)",
   "/close — end the agent, close or delete this topic",
@@ -88,7 +90,7 @@ export const STALE_SECONDS = 120;
 export function makeCommands({
   api, hc, settings, state, save, herd, sync, buttons, dashboard, inbox, log, registry = makeRegistry(),
   bot = null, nowSec = () => Date.now() / 1000, session = async () => null, noticeMs = 5000,
-  projects = async () => [],
+  projects = async () => [], transcribe = makeTranscriber(),
 }) {
   const chat_id = settings.chat_id;
   const owners = new Set(settings.owner_ids);
@@ -118,6 +120,20 @@ export function makeCommands({
   const seen = (msg) => api.call("setMessageReaction", {
     chat_id, message_id: msg.message_id, reaction: [{ type: "emoji", emoji: "👀" }],
   }).catch(err => log(`reaction: ${err.message}`));
+
+  // A voice message or video note as text. The text goes into the topic as a reply to it,
+  // so the owner sees what the agent got. Null: refused, with the reason posted.
+  async function transcript(msg) {
+    const voice = voiceOf(msg);
+    if (voice.size > MAX_BYTES) { await reply(msg, "⚠️ Files over 20 MB cannot be received by a bot."); return null; }
+    api.call("sendChatAction", { chat_id, message_thread_id: msg.message_thread_id, action: "typing" }).catch(() => {});
+    const { bytes } = await api.download(voice.id);
+    const text = await transcribe(bytes, voice.name, voice.seconds);
+    if (!text) { await reply(msg, "⚠️ No speech was recognised."); return null; }
+    const shown = text.length > 3500 ? `${text.slice(0, 3500)}…` : text;
+    await reply(msg, `🎙 <i>${escapeHtml(shown)}</i>`, { disable_notification: true });
+    return text;
+  }
 
   const where = (cmd) => ROOT_ONLY.has(cmd) ? "Use /" + cmd + " in the root topic." : "Use /" + cmd + " in an agent's topic.";
 
@@ -244,8 +260,9 @@ export function makeCommands({
         const answer = await handleFile({ msg, agent, api, hc, inbox, quote });
         return await (answer ? reply(msg, answer) : seen(msg));
       }
-      if (!msg.text) return;
-      const route = routeText(agent.state, msg.text);
+      const text = msg.voice || msg.video_note ? await transcript(msg) : msg.text;
+      if (!text) return;
+      const route = routeText(agent.state, text);
       if (route.refuse) return reply(msg, route.refuse);
       if (route.keys) await hc.keys(agent.address, ...route.keys);
       else await hc.send(agent.address, quote ? `${quote}\n${route.send}` : route.send);

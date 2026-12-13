@@ -2,6 +2,10 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.22
+
+- Telegram: a voice message or a video note in an agent's topic is transcribed on your Mac with whisper.cpp and goes to the agent as text. The text shows under the message as `🎙 <text>`. The model is in memory only while it transcribes. Needs `brew install whisper-cpp ffmpeg` and a Whisper model (see the README).
+
 ## 0.1.21
 
 - Telegram: `/new` also lists your saved projects whose space is closed, marked `· not open`. A press opens a space for the project in Herdr and starts Claude there.

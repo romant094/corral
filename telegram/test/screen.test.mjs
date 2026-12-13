@@ -132,3 +132,11 @@ test("status lists agents with links and durations", () => {
   assert.equal(duration(30000), "now");
   assert.equal(duration(60 * 60000), "1 h");
 });
+
+test("voiceOf and cleanTranscript", async () => {
+  const { voiceOf, cleanTranscript } = await import("../voice.mjs");
+  assert.deepEqual(voiceOf({ voice: { file_id: "v", file_size: 5, duration: 3 } }), { id: "v", size: 5, seconds: 3, name: "voice.ogg" });
+  assert.equal(voiceOf({ video_note: { file_id: "n" } }).name, "video.mp4");
+  assert.equal(voiceOf({ text: "x" }), null);
+  assert.equal(cleanTranscript("  Hello there.\n\n  Second   part. \n"), "Hello there. Second part.");
+});
