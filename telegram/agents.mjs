@@ -47,6 +47,30 @@ export const topicName = (project, title) => `[${project}] ${title || "new sessi
 const TOPIC_GONE = /thread not found|TOPIC_ID_INVALID|TOPIC_DELETED/i;
 const TOPIC_CLOSED = /TOPIC_CLOSED/i;
 const NOT_MODIFIED = /not.modified/i; // "message is not modified", "TOPIC_NOT_MODIFIED"
+const MESSAGE_GONE = /message to edit not found|MESSAGE_ID_INVALID/i;
+
+// The pinned message of an agent's topic: its folder, its model and its Claude session id, which one tap copies.
+export const pinText = (cwd, sid, model = null) => [
+  `Started in <code>${escapeHtml(cwd ?? "")}</code>`,
+  ...(model ? [`Model: ${escapeHtml(model)}`] : []),
+  `Session: ${sid ? `<code>${escapeHtml(sid)}</code>` : "not known yet"}`,
+].join("\n");
+
+// The model as the statusline shows it: "Opus 5.5 (medium)". Null when Claude has not reported it.
+export function modelOf(info) {
+  const name = info?.model?.display_name;
+  if (!name) return null;
+  const effort = info?.effort?.level;
+  return typeof effort === "string" && effort ? `${name} (${effort})` : name;
+}
+
+// Context use that gets a message in the topic, in per cent. Each level is told once; after
+// /compact or /clear the use drops and the levels above it can be told again.
+export const CONTEXT_LEVELS = [50, 75, 90];
+export function contextLevel(pct, levels = CONTEXT_LEVELS) {
+  return levels.filter(l => pct >= l).at(-1) ?? 0;
+}
+const ktokens = (n) => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -111,11 +135,64 @@ export function makeSync({
     const icon = icons[iconState];
     const topic = await api.call("createForumTopic", { chat_id, name, ...(icon ? { icon_custom_emoji_id: icon } : {}) });
     registry.add(topic.message_thread_id);
-    state.agents[agent.address] = { topic_id: topic.message_thread_id, title: topic.name, icon: icon ?? null, icon_ok: !!icon, state: iconState, session_id: session_id ?? null };
+    const entry = { topic_id: topic.message_thread_id, title: topic.name, icon: icon ?? null, icon_ok: !!icon, state: iconState, session_id: session_id ?? null, cwd: agent.cwd ?? null };
+    state.agents[agent.address] = entry;
     save();
-    await send(topic.message_thread_id, `Started in <code>${escapeHtml(agent.cwd)}</code>`);
+    await postPin(entry);
     return topic.message_thread_id;
   }
+
+  // The topic's first message, pinned without a sound: the folder and the session id.
+  async function postPin(entry) {
+    const text = pinText(entry.cwd, entry.session_id, entry.model);
+    const msg = await send(entry.topic_id, text, { disable_notification: true });
+    Object.assign(entry, { pin_message_id: msg?.message_id ?? null, pin_text: text });
+    save();
+    if (entry.pin_message_id) {
+      await api.call("pinChatMessage", { chat_id, message_id: entry.pin_message_id, disable_notification: true })
+        .catch(err => log(`pin in ${entry.topic_id}: ${err.message}`));
+    }
+  }
+
+  // The pinned message follows the session id and the folder: one message, edited. A topic
+  // from before the pin, or a pinned message deleted by hand, gets a new one.
+  async function updatePin(entry) {
+    if (!entry) return;
+    if (!entry.pin_message_id) return postPin(entry);
+    const text = pinText(entry.cwd, entry.session_id, entry.model);
+    if (entry.pin_text === text) return;
+    try {
+      await api.call("editMessageText", { chat_id, message_id: entry.pin_message_id, text, parse_mode: "HTML" });
+    } catch (err) {
+      if (MESSAGE_GONE.test(err.message)) { entry.pin_message_id = null; return postPin(entry); }
+      if (!NOT_MODIFIED.test(err.message)) throw err;
+    }
+    entry.pin_text = text;
+    save();
+  }
+  // A message in the topic when the context fills past a level; the top level notifies with sound.
+  async function contextCheck(address, info) {
+    const known = state.agents[address];
+    const ctx = info?.context_window;
+    if (!known || ctx?.used_percentage == null) return;
+    const pct = Number(ctx.used_percentage);
+    const level = contextLevel(pct);
+    const told = known.ctx_level ?? 0;
+    if (level === told) return;
+    known.ctx_level = level;
+    save();
+    if (level < told) return; // /compact or /clear: quiet, and the levels above can be told again
+    const size = ctx.context_window_size ? ` of ${ktokens(ctx.context_window_size)}` : "";
+    const used = ctx.total_input_tokens ? ` (${ktokens(ctx.total_input_tokens)}${size} tokens)` : "";
+    const hint = level >= CONTEXT_LEVELS.at(-1) ? "Send /compact now, or start a new session." : "Send /compact to make room.";
+    await send(known.topic_id, `🧠 Context is ${Math.round(pct)}% full${used}. ${hint}`, {
+      disable_notification: level < CONTEXT_LEVELS.at(-1),
+      reply_markup: { inline_keyboard: [[{ text: "🗜 Compact", callback_data: buttons.register({ type: "cc", address, text: "/compact" }) }]] },
+    })
+      .catch(err => log(`context note ${known.topic_id}: ${err.message}`));
+  }
+
+  const refreshPin = (address) => updatePin(state.agents[address]).catch(err => log(`pin of ${address}: ${err.message}`));
 
   // A session that goes on in another terminal (a restart, Restore, `claude --resume`) keeps its
   // topic: an ended one opens again, and a live one moves over from the terminal it leaves.
@@ -128,10 +205,11 @@ export function makeSync({
       delete state.agents[from];
       // Still an agent there (Restart: the new pane comes before the old one closes): its ended event is the topic's no more.
       if (herd.get(from)) moved.add(from);
-      state.agents[agent.address] = { ...known, state: agent.state };
+      state.agents[agent.address] = { ...known, state: agent.state, cwd: agent.cwd ?? known.cwd ?? null };
       save();
       log(`${agent.address} took over topic ${known.topic_id} from ${from}`);
       scheduleRename(agent.address);
+      await refreshPin(agent.address);
       return known.topic_id;
     }
     const i = state.ended.findLastIndex(e => e.session_id === session_id);
@@ -146,9 +224,13 @@ export function makeSync({
       if (!NOT_MODIFIED.test(err.message)) log(`reopen topic ${e.topic_id}: ${err.message}`);
     }
     // The icon was 🏁: set as not taken, so the next rename sends the agent's own.
-    state.agents[agent.address] = { topic_id: e.topic_id, title: e.title, icon: icons.ended ?? null, icon_ok: false, state: agent.state, session_id };
+    state.agents[agent.address] = {
+      topic_id: e.topic_id, title: e.title, icon: icons.ended ?? null, icon_ok: false, state: agent.state, session_id, cwd: agent.cwd ?? null,
+      pin_message_id: e.pin_message_id ?? null, pin_text: e.pin_text ?? null, model: e.model ?? null,
+    };
     save();
     await send(e.topic_id, `Resumed in <code>${escapeHtml(agent.cwd)}</code>`).catch(err => log(`post ${e.topic_id}: ${err.message}`));
+    await refreshPin(agent.address);
     log(`${agent.address} resumed topic ${e.topic_id}`);
     scheduleRename(agent.address);
     return e.topic_id;
@@ -162,6 +244,8 @@ export function makeSync({
     if (!creating.has(agent.address)) {
       const make = async () => {
         const session_id = await sessionIdOf(agent);
+        // The wait for the id is long: /restart may have handed this terminal a topic meanwhile.
+        if (state.agents[agent.address]) return state.agents[agent.address].topic_id;
         return (await resume(agent, session_id)) ?? create(agent, name ?? await nameOf(agent), iconState, session_id);
       };
       creating.set(agent.address, make().finally(() => creating.delete(agent.address)));
@@ -217,8 +301,15 @@ export function makeSync({
     const name = await nameOf(agent);
     const icon = icons[agent.state] ?? null;
     known.state = agent.state;
-    const sid = (await session(agent.pid))?.session_id;
+    const info = await session(agent.pid);
+    const sid = info?.session_id;
     if (sid && known.session_id !== sid) { known.session_id = sid; save(); }
+    if (agent.cwd && known.cwd !== agent.cwd) { known.cwd = agent.cwd; save(); }
+    const model = modelOf(info);
+    if (model && known.model !== model) { known.model = model; save(); }
+    // A new id, folder or model edits the pinned message; a topic from before the pin gets one.
+    await refreshPin(address);
+    await contextCheck(address, info);
     // Only what changed goes: Telegram answers "not modified" to an edit whose
     // name is the same, and then keeps the old icon. An icon counts as set only
     // after Telegram took it (icon_ok); older state is checked once.
@@ -336,9 +427,9 @@ export function makeSync({
   // /new: the topic comes at once, before Claude reports anything. Until it
   // does, the bridge looks at the screen now and then: a question there (trust
   // this folder?) is posted with its buttons. A terminal that ends first gets
-  // the ended path.
+  // the ended path. Returns the agent's topic id.
   async function starting(agent) {
-    if (!state.agents[agent.address]) await topicOf(agent, topicName(agent.project, "starting"), "starting");
+    const topicId = state.agents[agent.address]?.topic_id ?? await topicOf(agent, topicName(agent.project, "starting"), "starting");
     const since = now();
     let shown = null;
     // unref: a watch must not keep the process alive on its own.
@@ -358,6 +449,7 @@ export function makeSync({
       later();
     };
     later();
+    return topicId;
   }
 
   async function ended(agent) {
@@ -389,10 +481,17 @@ export function makeSync({
     await api.call("editForumTopic", { chat_id, message_thread_id: id, ...(icon ? { icon_custom_emoji_id: icon } : { name: title }) })
       .catch(err => log(`rename ${id}: ${err.message}`));
     await send(id, "🏁 Agent ended", {
-      reply_markup: { inline_keyboard: [[{ text: "Delete topic", callback_data: buttons.register({ type: "deltopic", topic_id: id }) }]] },
+      reply_markup: { inline_keyboard: [[
+        // A session with an id can go on: claude --resume in its last folder, and this topic opens again.
+        ...(known.session_id ? [{ text: "Restart session", callback_data: buttons.register({ type: "resumetopic", topic_id: id }) }] : []),
+        { text: "Delete topic", callback_data: buttons.register({ type: "deltopic", topic_id: id }) },
+      ]] },
     }).catch(err => log(`post ${id}: ${err.message}`));
     await api.call("closeForumTopic", { chat_id, message_thread_id: id }).catch(err => log(`close topic ${id}: ${err.message}`));
-    state.ended.push({ topic_id: id, title, ended_at: new Date(now()).toISOString(), session_id: known.session_id ?? null });
+    state.ended.push({
+      topic_id: id, title, ended_at: new Date(now()).toISOString(), session_id: known.session_id ?? null, cwd: known.cwd ?? null,
+      pin_message_id: known.pin_message_id ?? null, pin_text: known.pin_text ?? null, model: known.model ?? null,
+    });
     save();
   }
 
@@ -449,7 +548,29 @@ export function makeSync({
     await hc.rm(address).catch(err => log(`rm ${address}: ${err.message}`));
   }
 
+  // /restart: the topic goes over to the new terminal at once, before the old one ends, so its
+  // ended event closes nothing. A session with an id would be matched by resume() anyway;
+  // a new session (no id yet) is matched only here.
+  async function handOver(from, to, cwd) {
+    const known = state.agents[from];
+    if (!known) return null;
+    if (!state.agents[to]) {
+      delete state.agents[from];
+      state.agents[to] = { ...known, cwd: cwd ?? known.cwd ?? null };
+      save();
+      log(`${to} took over topic ${known.topic_id} from ${from} (restart)`);
+    } else if (state.agents[to].topic_id === known.topic_id) {
+      delete state.agents[from];
+      save();
+    }
+    moved.add(from);
+    const id = state.agents[to]?.topic_id ?? known.topic_id;
+    await send(id, `Restarted in <code>${escapeHtml(cwd ?? known.cwd ?? "")}</code>`).catch(err => log(`post ${id}: ${err.message}`));
+    await refreshPin(to);
+    return id;
+  }
+
   const addressOf = (topicId) => Object.keys(state.agents).find(a => state.agents[a].topic_id === topicId) ?? null;
 
-  return { handle, sweep, starting, endAgent, addressOf, questions, send, ending, nameOf };
+  return { handle, sweep, starting, endAgent, addressOf, questions, send, ending, nameOf, handOver };
 }

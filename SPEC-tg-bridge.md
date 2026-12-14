@@ -25,7 +25,8 @@ reads them after wake-up.
 
 1. In the root topic I send `/new`. The bot shows a button per Herdr space. I
    press one. A Claude Code agent starts in a new tab of that space, and its
-   topic appears in the group.
+   topic appears in the group. The bot's message in the root topic gets a link
+   to that topic: one tap opens it.
 2. An agent starts at the desk. Its topic appears in the group within 5 s.
 3. In an agent's topic I write text. The agent gets it as a prompt.
 4. The agent finishes its turn. Its topic gets the agent's last reply.
@@ -50,6 +51,21 @@ reads them after wake-up.
 14. In an agent's topic I record a voice message or a video note. The bridge
     transcribes it on this Mac, posts the text under it, and handles the text
     as if I had typed it.
+15. An agent's reply holds a code block. The block has Telegram's copy button:
+    one tap copies the code only.
+16. Each agent topic has one pinned message with the agent's folder, its model
+    with the effort (`Opus 5.5 (medium)`) and its Claude session id. One tap
+    copies the id.
+19. The agent's context fills past 50 %, 75 % or 90 %. Its topic gets one
+    message per level with a **Compact** button; the 90 % one notifies with sound.
+20. In an agent's topic I send `/claude`. The bot shows buttons: **Compact**
+    types `/compact` in the agent; **Context & cost** answers in the topic.
+17. In an agent's topic I send `/restart` and confirm. Claude starts again on
+    the same session beside the old terminal; the old one ends; the topic stays.
+    The topic of an ended agent has a **Restart session** button that does the same.
+18. In the root topic I send `/resume <session id>`, or `/resume` and press one
+    of the recent sessions. Claude goes on with that session in its folder, and
+    the session keeps its topic.
 
 ## Tech Stack
 
@@ -212,14 +228,26 @@ topics of `agents` and `ended`.
   session another address holds (Restart opens the new pane before it closes
   the old one) takes that topic over; the old address's events and its end are
   then ignored. Else `createForumTopic` with the name and icon, store the
-  mapping, post one line: `Started in <cwd>`. A topic that is gone gets a new one.
+  mapping, post `Started in <cwd>`, `Model: <model> (<effort>)` (once the
+  statusline reports it) and `Session: <id>` (or `not known yet`), and
+  pin that message without sound (`pin_message_id` in the mapping). A new
+  session id, folder or model edits the pinned message; a resumed session edits it too.
+  A mapping with no pinned message (older state, or the message was deleted)
+  gets a new one. A topic that is gone gets a new one.
 - A status change reads the session id again: `/clear` or `/resume` inside
   Claude changes it.
+- On a status change the statusline's `context_window.used_percentage` is read.
+  Past 50, 75 or 90 %, the topic gets `🧠 Context is N% full (used tokens). Send
+  /compact…`, once per level (`ctx_level` in the mapping); only the 90 % one has
+  sound. When the use drops below a level (`/compact`, `/clear`), the levels above
+  it can be told again.
 - On a status or title change: `editForumTopic` with the new name and icon.
   Edits for one topic are throttled to one per 10 s; the last state wins.
 - On `done`: post the last assistant message from the session transcript.
   Without a transcript, post the last 20 screen lines as a code block.
-  Text longer than 3500 characters is split into several messages.
+  Text longer than 3500 characters is split into several messages. A code block
+  in a rich reply has Telegram's own copy button (checked 2026-12-14); in the
+  classic format it goes as `<pre>`, which Telegram copies with one tap too.
 - On `blocked` (also when an agent is first seen blocked): wait 1.5 s, then
   post the last 25 screen lines as a code block with `Waiting for you`. This
   message notifies with sound. When the screen ends in a numbered dialog with
@@ -230,7 +258,7 @@ topics of `agents` and `ended`.
 - `working` and `idle` post no message of their own: the status line below
   shows the turn.
 - On `finished` or `removed`: set the ended icon, post `Agent ended` with a
-  **Delete topic** button, call `closeForumTopic`, move the mapping to `ended`.
+  **Restart session** button (only with a session id) and a **Delete topic** button, call `closeForumTopic`, move the mapping to `ended`.
 - On start the bridge reconciles: it reuses mapped topics of live agents,
   closes topics of agents that ended while it was down, creates missing ones.
 
@@ -277,12 +305,14 @@ topics of `agents` and `ended`.
 | plain text, agent `blocked`, text is `y`, `n`, `1`…`9`, `enter`, `esc` | `hc keys <t> <key>` |
 | plain text, otherwise | `hc send <t> <text>`; when `blocked`, refused with a hint to answer the dialog first |
 | `/stop` | `hc keys <t> esc`; reply `⏹ sent esc` |
+| `/claude` | buttons, without sound: **Compact** → `hc send <t> /compact`, answered `Sent /compact` (while `blocked`: refused, the dialog first); **Context & cost** → the `/status` card of this agent in the topic. The buttons stay for the next press. Commands that open a panel in the terminal (`/context`, `/cost`, `/model`) are not offered: they give Telegram no answer and leave the agent in the panel. The **Compact** button of a context note does the same as here. |
+| `/restart` | question with **Restart** / **Cancel**; a second `/restart` replaces it. Restart → `hc run` of `claude --resume <id>` (no id known: `claude`) in the agent's folder, in the space and tab that hold the old terminal (from `doc.get herdr-app`), to the right of its panes; the topic moves to the new terminal and gets `Restarted in <cwd>`; then `hc kill` and `hc rm` of the old one. |
 | `/close` | question with **End & close topic** / **End & delete topic** / **Cancel** buttons. Close → `hc kill <t>`, then the ended path above. Delete → `hc kill <t>`, then `deleteForumTopic`, no `ended` entry. |
 | photo or document, optional caption | download with `getFile` into `$HERDR_APP_HOME/corral/inbox/<address>/<time>-<name>`, then `hc put <t> <file>`; `hc send <t> "<caption> <path>"` with the path `hc put` printed. Photos take the largest size. Over 20 MB: refused with the limit. While `blocked`: refused like text. |
 | voice message or video note | download with `getFile`, convert with `ffmpeg` to 16 kHz mono WAV, transcribe with `whisper-cli` (model `WHISPER_MODEL`, default `~/.cache/whisper/ggml-large-v3-turbo-q5_0.bin`; language `WHISPER_LANGUAGE`, default `auto`). The text is posted as a reply `🎙 <text>` without sound, then handled as plain text (see above). No speech: `⚠️ No speech was recognised`. A missing tool or model: `⚠️ Not delivered: <reason>`. `whisper-cli` runs once per message and exits, so the model is not kept in memory. Telegram's own transcription (the →A button) is not in the Bot API. |
 | `/status` | this agent only, as its Corral card: name, status and time in it, model, context, cost, folder |
 | `/help` | the commands of an agent topic |
-| `/new`, `/clear` | hint: use the root topic |
+| `/new`, `/resume`, `/clear` | hint: use the root topic |
 | any other `/command` | Claude's own (`/compact`, `/model`…): sent to the agent as text |
 | text, keys or a file older than 120 s (sent while the bridge was down) | not typed; reply `Sent while the bridge was offline` |
 | `hc` fails | reply `⚠️ Not delivered: <reason>` |
@@ -292,7 +322,9 @@ A command addressed to another bot (`/stop@other_bot`) is ignored. A dialog
 button acts only if the screen still shows the same dialog it was made for.
 
 In the closed topic of an ended agent, the **Delete topic** button deletes it
-(`deleteForumTopic`) and removes it from `ended`. Telegram lets admins (the
+(`deleteForumTopic`) and removes it from `ended`. **Restart session** runs
+`claude --resume <id>` in the agent's last folder, in the open space of that
+folder (else a new space); the session then gets its topic back as above. Telegram lets admins (the
 owner is one) write in a closed topic and a bot cannot stop it, so the bridge
 deletes any message there and posts `Agent has ended`, which it deletes after
 5 s.
@@ -306,6 +338,8 @@ the inbox folder.
 | Input | Action |
 |---|---|
 | `/new` | one inline button per space from `doc.get herdr-app`, then one per saved Corral project with no open space (`corral/projects.json`, written by the mod), labelled `<name> · not open`. A press on such a project starts `claude` with a new space id, so Herdr.app opens a space for it; if a space opened in that folder since the list, it goes there. A press on a space starts `claude` in that space, to the right of the panes of its tab that holds Claude agents (else its first tab; with no tab, a new one), and answers `Started Claude in <space>`. Its topic is made at once, named `[project] starting`. Until Claude reports a status the bridge reads the screen every 5 s (for 5 min) and posts a question it finds (such as "trust this folder?") with its buttons. A terminal that ends before that gets the ended path. |
+| `/resume <id>` | the session file `~/.claude/projects/*/<id>.jsonl` gives the folder (`cwd` of its lines). `claude --resume <id>` starts there: in the open space whose folder holds it (the nearest one), to the right of its agents, else in a new space. The answer is edited as for `/new`, with a link to the topic. The session keeps its topic. Not a UUID, or no such file: a hint. A live agent on that session: a link to its topic, nothing starts. A session running outside the bridge's agents: `This session runs already in a terminal on this Mac`. |
+| `/resume` | the 10 newest sessions that no Claude Code runs now (`~/.claude/sessions/<pid>.json` of a live pid, and the live agents) (by file time; sub-agent files are not sessions) as buttons `project · title · age`. The title is the session's custom title, else its AI title, else its first prompt. A press does what `/resume <id>` does. |
 | `/status` | each live agent: emoji, topic name, time in the current state, link to its topic. |
 | `/clear` | `Delete N topics of ended agents and M topics with no agent?` (each part only when not 0) with **Delete all** / **Cancel**. "With no agent": topics in the registry that neither `agents` nor `ended` holds. Delete all → `deleteForumTopic` for each of them still clearable, then `Deleted N topics`. With none: `Nothing to clear`. Topics made before the registry are not found: delete them by hand. |
 | `/help` | the command list for this topic |

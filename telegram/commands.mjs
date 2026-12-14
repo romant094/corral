@@ -1,5 +1,5 @@
 // Telegram → agents: what a message or a button press in the group does.
-import { escapeHtml } from "./telegram.mjs";
+import { escapeHtml, topicLink } from "./telegram.mjs";
 import { rememberChat, rememberMessage, makeRegistry, orphans } from "./config.mjs";
 import { renderStatus, renderAgent, clearable } from "./dashboard.mjs";
 import { parseChoices } from "./dialog.mjs";
@@ -7,12 +7,16 @@ import { dialogKey } from "./agents.mjs";
 import { projectOf } from "./herdr.mjs";
 import { handleFile, deliverFile, fileOf, repliedTo, replyContext, MAX_BYTES } from "./files.mjs";
 import { voiceOf, makeTranscriber } from "./voice.mjs";
+import { findSession, recentSessions, liveSessionIds, SESSION_ID, SESSIONS_DIR, LIVE_DIR } from "./sessions.mjs";
 
 // The bot's "≡" menu. Telegram has no per-topic menu, so each command says where it works.
 export const COMMANDS = [
   { command: "new", description: "Start an agent in a workspace" },
+  { command: "resume", description: "Go on with a Claude session (root topic)" },
   { command: "status", description: "All agents, or this agent in its topic" },
   { command: "stop", description: "Stop the current turn (Esc)" },
+  { command: "claude", description: "Claude's own commands as buttons: /compact, /model…" },
+  { command: "restart", description: "Restart the agent on its session" },
   { command: "close", description: "End the agent, close or delete its topic" },
   { command: "clear", description: "Delete the topics of ended agents" },
   { command: "help", description: "What the bot can do here" },
@@ -21,26 +25,32 @@ export const COMMANDS = [
 // The group's command keyboard: Telegram shows the "≡ Menu" button only in private chats,
 // so a persistent reply keyboard is the group's one-tap menu. A button sends its text.
 // A change to the buttons bumps the version: the bridge posts the new keyboard once.
-export const KEYBOARD_VERSION = 1;
+export const KEYBOARD_VERSION = 3;
 export const KEYBOARD = {
   keyboard: [
-    [{ text: "/new" }, { text: "/status" }, { text: "/clear" }],
-    [{ text: "/stop" }, { text: "/close" }, { text: "/help" }],
+    [{ text: "/new" }, { text: "/resume" }, { text: "/status" }, { text: "/clear" }, { text: "/help" }],
+    [{ text: "/claude" }, { text: "/stop" }, { text: "/restart" }, { text: "/close" }],
   ],
   is_persistent: true,
   resize_keyboard: true,
 };
 export const KEYBOARD_NOTE = "⌨️ Commands are on the keyboard: the keyboard icon in the message field opens it. /help brings it back.";
 
-const ROOT_ONLY = new Set(["new", "clear"]);
-const AGENT_ONLY = new Set(["stop", "close"]);
+const ROOT_ONLY = new Set(["new", "resume", "clear"]);
+const AGENT_ONLY = new Set(["claude", "stop", "restart", "close"]);
+
+// /claude: Claude Code's commands as buttons. Only commands that finish on their own: one that opens
+// a panel in the terminal (/context, /cost, /model) gives Telegram no answer and leaves the agent in it.
+// A press types the command in the agent.
+export const CLAUDE_COMMANDS = [["/compact", "🗜 Compact"]];
 
 const HELP_ROOT = [
   "<b>Root topic</b>",
   "/new — start Claude in a workspace",
+  "/resume — go on with a recent Claude session; /resume &lt;id&gt; — with that session",
   "/status — all agents and their status",
   "/clear — delete the topics of ended agents",
-  "Agent commands (/stop /close) work in an agent's topic.",
+  "Agent commands (/claude /stop /restart /close) work in an agent's topic.",
 ].join("\n");
 
 const HELP_AGENT = [
@@ -49,17 +59,46 @@ const HELP_AGENT = [
   "Photo or file — saved and passed to the agent with your caption.",
   "Voice message or video note — transcribed on this Mac and sent as text.",
   "/status — this agent: status, model, context, cost",
+  "/claude — buttons: compact the context; context and cost of this agent",
   "/stop — stop the current turn (Esc)",
+  "/restart — start Claude again on this session, in this topic",
   "/close — end the agent, close or delete this topic",
   "Other commands (/compact, /model…) go to Claude as typed.",
 ].join("\n");
 
 // The tab /new puts Claude into, to the right of what is there: the space's
 // tab with Claude agents in it, else its first tab. Null: a tab of its own.
+const terminals = (node) => node?.content?.terminal ? [node.content.terminal] : (node?.children ?? []).flatMap(terminals);
 export function tabFor(space, isAgent) {
-  const terminals = (node) => node?.content?.terminal ? [node.content.terminal] : (node?.children ?? []).flatMap(terminals);
   const tabs = space.tabs ?? [];
   return (tabs.find(t => terminals(t.root).some(isAgent)) ?? tabs[0])?.id ?? null;
+}
+
+// The space and the tab that hold a terminal (/restart starts the new one beside it), or null.
+export function placeOf(spaces, address) {
+  for (const s of spaces) {
+    const tab = (s.tabs ?? []).find(t => terminals(t.root).includes(address));
+    if (tab) return { space: { id: s.id, name: s.name, folder: s.folder }, tab: tab.id };
+  }
+  return null;
+}
+
+// Where a session goes on (/resume, Restart session): the open space of its folder, or of the
+// nearest folder above it, to the right of its agents; else a space of its own, which Herdr.app opens.
+export function spaceFor(spaces, folder, isAgent) {
+  const within = (s) => s.folder && (folder === s.folder || folder.startsWith(s.folder.replace(/\/$/, "") + "/"));
+  const open = spaces.filter(within).sort((a, b) => b.folder.length - a.folder.length)[0];
+  if (open) return { space: { id: open.id, name: open.name, folder }, tab: tabFor(open, isAgent) };
+  return { space: { id: null, name: folder.split("/").filter(Boolean).pop() ?? folder, folder }, tab: null };
+}
+
+// A session as a button: project · title · when.
+export function sessionLabel(s, now = Date.now()) {
+  const project = s.cwd.split("/").filter(Boolean).pop() ?? s.cwd;
+  const min = Math.max(0, Math.round((now - s.at) / 60000));
+  const when = min < 60 ? `${min}m` : min < 1440 ? `${Math.round(min / 60)}h` : `${Math.round(min / 1440)}d`;
+  const title = s.title.length > 36 ? `${s.title.slice(0, 35)}…` : s.title;
+  return [project, title, when].filter(Boolean).join(" · ");
 }
 
 const SHORT_KEYS = new Map([
@@ -90,12 +129,15 @@ export const STALE_SECONDS = 120;
 export function makeCommands({
   api, hc, settings, state, save, herd, sync, buttons, dashboard, inbox, log, registry = makeRegistry(),
   bot = null, nowSec = () => Date.now() / 1000, session = async () => null, noticeMs = 5000,
-  projects = async () => [], transcribe = makeTranscriber(),
+  projects = async () => [], transcribe = makeTranscriber(), sessionsDir = SESSIONS_DIR, now = () => Date.now(),
+  liveSessions = () => liveSessionIds(LIVE_DIR),
 }) {
   const chat_id = settings.chat_id;
   const owners = new Set(settings.owner_ids);
   const closeAsks = new Map(); // address → number of the latest /close question
   let closeIds = 0;
+  const restartAsks = new Map(); // address → number of the latest /restart question
+  let restartIds = 0;
 
   // The message goes; a short notice says why and goes after noticeMs.
   async function dropInEnded(msg) {
@@ -160,6 +202,78 @@ export function makeCommands({
       return reply(msg, "Start Claude in which workspace?", { reply_markup: { inline_keyboard: rows } });
     }
     if (cmd.name === "clear") return askClear(msg);
+    if (cmd.name === "resume") return onResume(msg, cmd.args);
+  }
+
+  // /resume <id>: that session goes on in its folder. /resume alone: the recent sessions as buttons.
+  async function onResume(msg, id) {
+    if (!id) {
+      // Only sessions no Claude Code runs now: a running one goes on where it is.
+      const list = await recentSessions(10, sessionsDir, await running());
+      if (!list.length) return reply(msg, "No closed Claude sessions found on this Mac.");
+      const rows = list.map(s => [{ text: sessionLabel(s, now()), callback_data: buttons.register({ type: "resume", id: s.id }) }]);
+      return reply(msg, "Go on with which session?", { reply_markup: { inline_keyboard: rows } });
+    }
+    if (!SESSION_ID.test(id)) return reply(msg, `⚠️ <code>${escapeHtml(id)}</code> is not a session id.`);
+    const busy = await runningAnswer(id);
+    if (busy) return reply(msg, busy);
+    const s = await findSession(id, sessionsDir);
+    if (!s) return reply(msg, `⚠️ No session <code>${escapeHtml(id)}</code> on this Mac.`);
+    const sent = await reply(msg, `Starting session <code>${id}</code>…`);
+    return startSession({ message: sent }, s.cwd, id);
+  }
+
+  // The topic of a live agent on this session, or null.
+  function runningTopic(id) {
+    const address = Object.keys(state.agents).find(a => state.agents[a].session_id === id && herd.live(a));
+    return address ? state.agents[address].topic_id : null;
+  }
+
+  // The ids of running sessions: Claude Code's own list, and the live agents the bridge knows.
+  async function running() {
+    const ids = await liveSessions().catch(() => new Set());
+    for (const a of Object.keys(state.agents)) if (state.agents[a].session_id && herd.live(a)) ids.add(state.agents[a].session_id);
+    return ids;
+  }
+
+  // What /resume says for a session that runs now, or null when it does not run.
+  async function runningAnswer(id) {
+    const topic = runningTopic(id);
+    if (topic) return `This session runs already. <a href="${topicLink(chat_id, topic)}">Open its topic →</a>`;
+    if ((await running()).has(id)) return "This session runs already in a terminal on this Mac.";
+    return null;
+  }
+
+  // claude --resume <id> in the session's folder; the session keeps its topic (resume() finds it by the id).
+  async function startSession(q, folder, id) {
+    const spaces = await hc.spaces().catch(() => []);
+    const { space, tab } = spaceFor(spaces, folder, (t) => !!herd.get(t));
+    return startIn(q, space, tab, ["claude", "--resume", id]);
+  }
+
+  // Starts Claude and edits q's message: starting, started, then a link to its topic.
+  async function startIn(q, space, tab, argv = ["claude"]) {
+    const name = escapeHtml(space.name || space.folder);
+    await edit(q, `Starting Claude in <b>${name}</b>…`);
+    let started;
+    try {
+      started = await hc.startClaude(space, tab, argv);
+    } catch (err) {
+      return edit(q, `⚠️ Claude did not start in <b>${name}</b>: ${escapeHtml(err.message)}`);
+    }
+    await edit(q, `Started Claude in <b>${name}</b>.`);
+    // Its topic now, before Claude reports anything: a first question lands there.
+    // The root message then links to it, so one tap goes there.
+    let topicId;
+    try {
+      topicId = await sync.starting(herd.live(started.address) ?? {
+        address: started.address, cwd: space.folder, title: "",
+        project: projectOf(`${space.name} / `, space.folder),
+      });
+    } catch (err) {
+      return log(`topic for ${started.address}: ${err.message}`);
+    }
+    if (topicId) await edit(q, `Started Claude in <b>${name}</b>. <a href="${topicLink(chat_id, topicId)}">Open its topic →</a>`);
   }
 
   // The confirm press deletes exactly the topics the question counted: those of ended
@@ -179,6 +293,23 @@ export function makeCommands({
   }
 
   async function onAgentCommand(msg, cmd, agent) {
+    if (cmd.name === "claude") {
+      const btn = ([text, label]) => ({ text: label, callback_data: buttons.register({ type: "cc", address: agent.address, text }) });
+      // Context and cost come from the statusline, as /status here: the answer is in Telegram.
+      const row = [...CLAUDE_COMMANDS.map(btn), { text: "🧠 Context & cost", callback_data: buttons.register({ type: "card", address: agent.address }) }];
+      return reply(msg, "Claude: a press acts on this agent.", { reply_markup: { inline_keyboard: [row] }, disable_notification: true });
+    }
+    if (cmd.name === "restart") {
+      const rq = ++restartIds;
+      const ask = (go) => buttons.register({ type: "restart", address: agent.address, go, rq });
+      restartAsks.set(agent.address, rq);
+      return reply(msg, `Restart <b>${escapeHtml(await sync.nameOf(agent))}</b> on its session?`, {
+        reply_markup: { inline_keyboard: [[
+          { text: "Restart", callback_data: ask(true) },
+          { text: "Cancel", callback_data: ask(false) },
+        ]] },
+      });
+    }
     if (cmd.name === "stop") {
       await hc.keys(agent.address, "esc");
       return reply(msg, "⏹ sent esc");
@@ -276,6 +407,7 @@ export function makeCommands({
   const answer = (q, text) => api.call("answerCallbackQuery", { callback_query_id: q.id, ...(text ? { text } : {}) });
   const edit = (q, text) => api.call("editMessageText", {
     chat_id, message_id: q.message.message_id, text, parse_mode: "HTML", reply_markup: { inline_keyboard: [] },
+    link_preview_options: { is_disabled: true },
   }).catch(err => log(`edit: ${err.message}`));
 
   async function deleteTopic(topicId) {
@@ -288,6 +420,22 @@ export function makeCommands({
     state.ended = state.ended.filter(e => e.topic_id !== topicId);
     registry.drop(topicId);
     save();
+  }
+
+  // /restart: Claude starts again on the same session to the right of the old terminal, in its tab;
+  // then the old one ends. The new one first, so the space does not close with its last pane.
+  async function restart(q, address) {
+    const agent = herd.get(address);
+    const known = state.agents[address];
+    const sid = known?.session_id ?? null;
+    const spaces = await hc.spaces().catch(() => []);
+    const place = placeOf(spaces, address) ?? spaceFor(spaces, agent.cwd, (t) => !!herd.get(t));
+    const argv = sid ? ["claude", "--resume", sid] : ["claude"];
+    const started = await hc.startClaude({ ...place.space, folder: agent.cwd || place.space.folder }, place.tab, argv);
+    await sync.handOver(address, started.address, agent.cwd || null);
+    await hc.kill(address).catch(err => log(`kill ${address}: ${err.message}`));
+    await hc.rm(address).catch(err => log(`rm ${address}: ${err.message}`));
+    return edit(q, sid ? "Restarted on the same session." : "Restarted. No session id was known: this is a new session.");
   }
 
   async function onCallback(q) {
@@ -340,6 +488,28 @@ export function makeCommands({
           return edit(q, `⚠️ Could not end the agent: ${escapeHtml(err.message)}`);
         }
       }
+      case "cc": {
+        // A Claude command from /claude or a note's button: typed in the agent as if sent as text.
+        const agent = herd.get(entry.address);
+        if (!agent) return answer(q, "The agent has ended.");
+        if (agent.state === "blocked") return answer(q, "The agent is waiting at a dialog. Answer it first.");
+        try {
+          await hc.send(entry.address, entry.text);
+        } catch (err) {
+          log(`send ${entry.text} to ${entry.address}: ${err.message}`);
+          return answer(q, `Not delivered: ${err.message}`.slice(0, 190));
+        }
+        return answer(q, `Sent ${entry.text}`);
+      }
+      case "card": {
+        const agent = herd.get(entry.address);
+        if (!agent) return answer(q, "The agent has ended.");
+        await answer(q);
+        return api.call("sendMessage", {
+          chat_id, message_thread_id: q.message.message_thread_id, text: await renderAgent(agent, await sync.nameOf(agent), session),
+          parse_mode: "HTML", link_preview_options: { is_disabled: true }, disable_notification: true,
+        }).catch(err => log(`card ${entry.address}: ${err.message}`));
+      }
       case "deltopic": {
         if (!state.ended.some(e => e.topic_id === entry.topic_id)) return answer(q, "Nothing to delete.");
         await answer(q);
@@ -369,8 +539,6 @@ export function makeCommands({
       case "new": {
         buttons.drop(q.data);
         await answer(q);
-        const name = escapeHtml(entry.space.name || entry.space.folder);
-        await edit(q, `Starting Claude in <b>${name}</b>…`);
         let { space, tab } = entry;
         // A closed project's space may have opened since the list: Claude goes there, not into a second space.
         if (!space.id) {
@@ -380,18 +548,50 @@ export function makeCommands({
             tab = tabFor(now, (t) => !!herd.get(t));
           }
         }
-        let started;
+        return startIn(q, space, tab);
+      }
+      case "resume": {
+        buttons.drop(q.data);
+        await answer(q);
+        const busy = await runningAnswer(entry.id);
+        if (busy) return edit(q, busy);
+        const s = await findSession(entry.id, sessionsDir);
+        if (!s) return edit(q, `⚠️ No session <code>${escapeHtml(entry.id)}</code> on this Mac.`);
+        return startSession(q, s.cwd, entry.id);
+      }
+      case "resumetopic": {
+        const e = state.ended.find(x => x.topic_id === entry.topic_id);
+        if (!e?.session_id) return answer(q, "Nothing to restart.");
+        await answer(q);
+        // The folder: the ended entry's, else the one the session file names.
+        const folder = e.cwd ?? (await findSession(e.session_id, sessionsDir))?.cwd;
+        if (!folder) return sync.send(e.topic_id, "⚠️ The folder of this session is not known.").catch(err => log(`post ${e.topic_id}: ${err.message}`));
+        const spaces = await hc.spaces().catch(() => []);
+        const { space, tab } = spaceFor(spaces, folder, (t) => !!herd.get(t));
         try {
-          started = await hc.startClaude(space, tab);
+          await hc.startClaude(space, tab, ["claude", "--resume", e.session_id]);
         } catch (err) {
-          return edit(q, `⚠️ Claude did not start in <b>${name}</b>: ${escapeHtml(err.message)}`);
+          // The topic is closed: an error goes as the button's answer.
+          return log(`restart session ${e.session_id}: ${err.message}`);
         }
-        await edit(q, `Started Claude in <b>${name}</b>.`);
-        // Its topic now, before Claude reports anything: a first question lands there.
-        return sync.starting(herd.live(started.address) ?? {
-          address: started.address, cwd: space.folder, title: "",
-          project: projectOf(`${space.name} / `, space.folder),
-        });
+        return api.call("editMessageReplyMarkup", { chat_id, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } })
+          .catch(err => log(`edit buttons: ${err.message}`));
+      }
+      case "restart": {
+        if (restartAsks.get(entry.address) !== entry.rq || !herd.get(entry.address)) {
+          await answer(q, "This question is no longer open.");
+          return edit(q, "Not restarted.");
+        }
+        restartAsks.delete(entry.address);
+        await answer(q);
+        if (!entry.go) return edit(q, "Not restarted.");
+        await edit(q, "Restarting…");
+        try {
+          return await restart(q, entry.address);
+        } catch (err) {
+          log(`restart ${entry.address}: ${err.message}`);
+          return edit(q, `⚠️ Could not restart: ${escapeHtml(err.message)}`);
+        }
       }
       default:
         return answer(q);

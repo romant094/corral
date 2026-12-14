@@ -2,6 +2,15 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.23
+
+- Telegram: after `/new`, the answer in the root topic links to the agent's new topic.
+- Telegram: each agent topic pins one message with the folder, the model with its effort (`Opus 5.5 (medium)`) and the session id; one tap copies the id.
+- Telegram: when an agent's context fills past 50 %, 75 % and 90 %, its topic gets one line per level with a **Compact** button. Only the 90 % line has sound.
+- Telegram: `/claude` in an agent's topic shows buttons: **Compact** compacts the context, **Context & cost** shows the agent's card.
+- Telegram: `/restart` in an agent's topic starts Claude again on the same session beside the old terminal, after you confirm. The topic stays. The topic of an ended agent has a **Restart session** button.
+- Telegram: `/resume` in the root topic lists your recent Claude sessions that are not running; a press goes on with one in its folder, in its old topic. `/resume <id>` does it for that session.
+
 ## 0.1.22
 
 - Telegram: a voice message or a video note in an agent's topic is transcribed on your Mac with whisper.cpp and goes to the agent as text. The text shows under the message as `🎙 <text>`. The model is in memory only while it transcribes. Needs `brew install whisper-cpp ffmpeg` and a Whisper model (see the README).

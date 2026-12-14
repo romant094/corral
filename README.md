@@ -176,6 +176,8 @@ Right-click a branch for: new branch or worktree from it, checkout, update, push
 
 Work with the agents from a Telegram group with Topics. The root topic (General by default) starts agents and pins a dashboard of all of them. Every live Claude Code agent gets a topic of its own, named like its card, `[project] session title`: its status is the topic icon, the reply that ends its turn arrives when it finishes (formatted as the Formatter options say), and its screen with one button per option arrives when it waits for you ("Chat about this" too). What you write in the topic goes to the agent, and so do photos and files. A voice message or a video note is transcribed on your Mac, posted under it as `🎙 <text>` and handled like typed text; the bot puts 👀 on a message the agent got. While the agent works, one silent line in its topic shows the time, the step and the current tool call (`⚡ Working · 0:42 · step 6`, `🔧 Edit src/app.js`); when the turn ends, it says how (`✅ Done · 1:23 · 9 steps`, `❓ Waiting`, `⏹ Stopped`). A reply to an earlier message reaches the agent with a line saying which message it answers, and with that message's photo or file. A keyboard with the commands sits under the message field (the keyboard icon opens it; `/help` brings it back).
 
+Each agent topic pins one message with the agent's folder, its model with the effort (`Opus 5.5 (medium)`) and its session id; one tap copies the id. When the agent's context fills past 50 %, 75 % and 90 %, its topic gets one line per level (`🧠 Context is 55% full …`) with a **Compact** button; only the 90 % line has sound. A code block in a reply has Telegram's copy button.
+
 The bridge is a small Node program (`telegram/`, Node 20+, no dependencies) next to herdr-core, so it keeps working when the Herdr window is closed. It stops while the Mac sleeps; Telegram keeps your messages for 24 hours.
 
 Voice messages need [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and `ffmpeg` (`brew install whisper-cpp ffmpeg`) and a Whisper model at `~/.cache/whisper/ggml-large-v3-turbo-q5_0.bin` (from [huggingface.co/ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp)). `whisper-cli` runs once per message and exits, so the model is in memory only while it transcribes (about 1 GB, a few seconds a minute of speech on Apple Silicon). Nothing leaves the Mac. To change the model or the language, set `WHISPER_MODEL` or `WHISPER_LANGUAGE` (`auto` by default) in the bridge's environment. Telegram's own transcription (the →A button) is not open to bots.
@@ -192,17 +194,20 @@ Keep the group to yourself and the bot: everyone in it reads the agents' screens
 
 Each topic rename shows as a line in the topic. Mute the group if they distract you: the agents' questions still arrive.
 
-A topic belongs to a Claude session, not to a terminal. A session that goes on elsewhere (Restart, Restore after a reboot, `claude --resume`) keeps its topic: a closed one opens again with "Resumed in …".
+A topic belongs to a Claude session, not to a terminal. A session that goes on elsewhere (Restart, Restore after a reboot, `claude --resume`, `/restart`, `/resume`) keeps its topic: a closed one opens again with "Resumed in …". The closed topic of an ended agent has a **Restart session** button next to **Delete topic**.
 
 ### Commands
 
 | Command | Where | What it does |
 |---|---|---|
-| `/new` | root topic | buttons with your workspaces, then your saved projects that are not open (`· not open`); a press starts Claude there, to the right of the workspace's agents, and opens a space first for a project that is not open |
+| `/new` | root topic | buttons with your workspaces, then your saved projects that are not open (`· not open`); a press starts Claude there, to the right of the workspace's agents, and opens a space first for a project that is not open. The answer links to the new topic. |
+| `/resume` | root topic | buttons with your 10 newest Claude sessions that no Claude Code runs now (`project · title · age`); a press goes on with the session in its folder, and the session keeps its topic. `/resume <id>` does the same for that session. |
 | `/status` | root topic | all agents, their status and a link to their topic |
 | `/status` | agent topic | this agent, as its card: status, model, context, cost, folder |
 | `/clear` | root topic | delete the topics of ended agents and the bot's topics with no agent, such as those left after Clear all in the settings (also **Clear all** under the dashboard) |
+| `/claude` | agent topic | buttons: **Compact** types `/compact` in the agent; **Context & cost** shows the agent's card |
 | `/stop` | agent topic | stop the current turn (Esc) |
+| `/restart` | agent topic | after you confirm, Claude starts again on the same session beside the old terminal, the old one ends, and the topic stays |
 | `/close` | agent topic | end the agent and close or delete its topic |
 | `/help` | anywhere | the commands of this topic, and the command keyboard again |
 

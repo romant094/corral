@@ -134,11 +134,12 @@ export function makeHc({ bin = process.env.HC_BIN || "hc", spawnImpl = spawn, ti
     // panes, or as a new tab when it has not seen the tab id; a space id it has
     // not seen makes a new space, named after the folder (verified, see
     // SPEC-tg-bridge.md). A space with no id is a closed one: it opens again.
-    startClaude: (space, tabId = null) => json([
+    // argv: the command, `claude` or `claude --resume <id>`.
+    startClaude: (space, tabId = null, argv = ["claude"]) => json([
       "run", "--bg", "--no-parent", `--cwd=${space.folder}`,
       "--label", `herdr.space=${space.id ?? `sp${randomBytes(16).toString("hex")}`}`,
       "--label", `herdr.tab=${tabId ?? `tb${randomBytes(16).toString("hex")}`}`,
-      "claude",
+      ...argv,
     ]),
   };
 }

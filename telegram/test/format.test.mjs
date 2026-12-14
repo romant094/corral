@@ -74,3 +74,4 @@ test("richParts: a reply over the limit is cut at paragraphs, and a cut code blo
   for (const p of parts.slice(1)) assert.match(p, /```/);
   for (const p of parts) assert.equal((p.match(/```/g) ?? []).length % 2, 0);
 });
+

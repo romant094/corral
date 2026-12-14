@@ -1,20 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeSync } from "../agents.mjs";
-import { makeCommands, routeText, parseCommand, COMMANDS } from "../commands.mjs";
+import { makeCommands, routeText, parseCommand, COMMANDS, placeOf, spaceFor, sessionLabel } from "../commands.mjs";
 import { world, term, settings } from "./helpers.mjs";
 
 const tick = () => new Promise(r => setTimeout(r, 5));
 
-async function setup({ terminals = [term("t1")], screen = "", projects = [], transcribe = async () => "fix the bug" } = {}) {
+async function setup({ terminals = [term("t1")], screen = "", projects = [], transcribe = async () => "fix the bug", sessionsDir = "/nonexistent", live = [] } = {}) {
   const w = world({ terminals: [], screen });
   const sync = makeSync({ ...w, throttleMs: 0, blockedDelayMs: 0, replyRetryMs: 0, sessionRetryMs: 0 });
   const dashboard = { refresh: () => { w.refreshed = (w.refreshed ?? 0) + 1; } };
   const inbox = await mkdtemp(join(tmpdir(), "inbox-"));
-  const commands = makeCommands({ ...w, sync, dashboard, inbox, noticeMs: 10, projects: async () => projects, transcribe });
+  const commands = makeCommands({ ...w, sync, dashboard, inbox, noticeMs: 10, projects: async () => projects, transcribe, sessionsDir, now: () => Date.parse("2026-12-13T12:00:00Z"), liveSessions: async () => new Set(live) });
   for (const c of w.herd.apply({ terminals })) await sync.handle(c);
   w.api.calls.length = 0;
   const topic = w.state.agents.t1?.topic_id;
@@ -42,8 +42,8 @@ test("parseCommand handles @bot and args", () => {
   assert.equal(parseCommand("hello"), null);
 });
 
-test("the menu has the six commands", () => {
-  assert.deepEqual(COMMANDS.map(c => c.command), ["new", "status", "stop", "close", "clear", "help"]);
+test("the menu has the nine commands", () => {
+  assert.deepEqual(COMMANDS.map(c => c.command), ["new", "resume", "status", "stop", "claude", "restart", "close", "clear", "help"]);
 });
 
 test("text in an agent topic goes to the agent as one argv element", async () => {
@@ -101,13 +101,35 @@ test("/new lists spaces; a press starts Claude there", async () => {
   assert.deepEqual(kb.map(r => r[0].text), ["gmail", "notes"]);
   await s.press(kb[0][0].callback_data);
   // Into the tab where gmail's agent works, to its right.
-  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spA", name: "gmail", folder: "/p/gmail" }, "tbA2"]);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spA", name: "gmail", folder: "/p/gmail" }, "tbA2", ["claude"]]);
   await s.press(kb[1][0].callback_data);
   // A space without tabs: a tab of its own.
-  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spB", name: "notes", folder: "/p/notes" }, null]);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spB", name: "notes", folder: "/p/notes" }, null, ["claude"]]);
   assert.match(s.api.of("createForumTopic").at(-1).params.name, /^\[notes\] starting$/);
   await s.press(kb[1][0].callback_data);
   assert.equal(s.api.of("answerCallbackQuery").at(-1).params.text, "This button has expired.");
+});
+
+test("/new: the root message links to the agent's new topic", async () => {
+  const s = await setup();
+  await s.commands.handle(s.msg("/new", { thread: null }));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard;
+  await s.press(kb[1][0].callback_data);
+  const id = s.api.of("sendMessage").at(-1).params.message_thread_id;   // "Started in …" in the new topic
+  assert.notEqual(id, s.topic);
+  const last = s.api.of("editMessageText").at(-1).params;
+  assert.equal(last.text, `Started Claude in <b>notes</b>. <a href="https://t.me/c/1/${id}">Open its topic →</a>`);
+  assert.deepEqual(last.link_preview_options, { is_disabled: true });
+});
+
+test("/new: no topic, no link", async () => {
+  const s = await setup();
+  const call = s.api.call;
+  s.api.call = async (m, p) => { if (m === "createForumTopic") throw new Error("createForumTopic: 400"); return call(m, p); };
+  await s.commands.handle(s.msg("/new", { thread: null }));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard;
+  await s.press(kb[1][0].callback_data);
+  assert.equal(s.api.of("editMessageText").at(-1).params.text, "Started Claude in <b>notes</b>.");
 });
 
 test("/new lists saved projects whose space is closed; a press opens a space there", async () => {
@@ -118,7 +140,7 @@ test("/new lists saved projects whose space is closed; a press opens a space the
   assert.deepEqual(kb.map(r => r[0].text), ["gmail", "notes", "old · not open"]);
   await s.press(kb[2][0].callback_data);
   // No space id: Herdr.app opens a new space for the terminal.
-  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: null, name: "old", folder: "/p/old" }, null]);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: null, name: "old", folder: "/p/old" }, null, ["claude"]]);
   assert.match(s.api.of("createForumTopic").at(-1).params.name, /^\[old\] starting$/);
 });
 
@@ -129,7 +151,7 @@ test("/new: a project whose space opened after the list goes into that space", a
   const spaces = s.hc.spaces;
   s.hc.spaces = async () => [...await spaces(), { id: "spO", name: "old", folder: "/p/old", tabs: [{ id: "tbO1", root: {} }] }];
   await s.press(kb[2][0].callback_data);
-  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spO", name: "old", folder: "/p/old" }, "tbO1"]);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spO", name: "old", folder: "/p/old" }, "tbO1", ["claude"]]);
 });
 
 test("option button sends the digit once; stale press does nothing", async () => {
@@ -310,4 +332,208 @@ test("a voice message with no speech or a failed transcription is not delivered"
   await f.commands.handle(f.msg(undefined, { more: { voice: { file_id: "v", file_size: 100 } } }));
   assert.match(f.api.of("sendMessage").at(-1).params.text, /Not delivered: whisper-cli is not installed/);
   assert.equal(s.hc.calls.length + f.hc.calls.length, 0);
+});
+
+// ---------------------------------------------------------------- /restart, /resume
+
+const SID = "11111111-2222-3333-4444-555555555555";
+const SID2 = "66666666-7777-8888-9999-000000000000";
+
+// A ~/.claude/projects folder with sessions: [{ id, cwd, prompt, title?, at }].
+async function sessionsDir(list) {
+  const dir = await mkdtemp(join(tmpdir(), "sessions-"));
+  for (const x of list) {
+    const p = join(dir, x.cwd.replace(/\//g, "-"));
+    await mkdir(p, { recursive: true });
+    const lines = [
+      { type: "user", isMeta: true, cwd: x.cwd, sessionId: x.id, message: { content: "<command-name>/clear</command-name>" } },
+      { type: "user", cwd: x.cwd, sessionId: x.id, message: { content: x.prompt } },
+      ...(x.title ? [{ type: "ai-title", aiTitle: x.title, sessionId: x.id }] : []),
+    ];
+    const file = join(p, `${x.id}.jsonl`);
+    await writeFile(file, lines.map(l => JSON.stringify(l)).join("\n") + "\n");
+    const { utimes } = await import("node:fs/promises");
+    await utimes(file, x.at / 1000, x.at / 1000);
+    // A sub-agent's file is not a session.
+    await mkdir(join(p, x.id, "subagents"), { recursive: true });
+    await writeFile(join(p, x.id, "subagents", "agent-1.jsonl"), JSON.stringify({ cwd: "/elsewhere" }) + "\n");
+  }
+  return dir;
+}
+
+test("placeOf finds the space and the tab of a terminal; spaceFor the space of a folder", () => {
+  const spaces = [
+    { id: "spA", name: "gmail", folder: "/p/gmail", tabs: [{ id: "tb1", root: { children: [{ content: { terminal: "t1" } }] } }] },
+    { id: "spB", name: "p", folder: "/p", tabs: [] },
+  ];
+  assert.deepEqual(placeOf(spaces, "t1"), { space: { id: "spA", name: "gmail", folder: "/p/gmail" }, tab: "tb1" });
+  assert.equal(placeOf(spaces, "t2"), null);
+  // The nearest folder above wins; Claude still starts in the session's own folder.
+  assert.deepEqual(spaceFor(spaces, "/p/gmail/src", () => true), { space: { id: "spA", name: "gmail", folder: "/p/gmail/src" }, tab: "tb1" });
+  assert.deepEqual(spaceFor(spaces, "/p/gmailx", () => false).space.id, "spB");
+  assert.deepEqual(spaceFor(spaces, "/q/new", () => false), { space: { id: null, name: "new", folder: "/q/new" }, tab: null });
+});
+
+test("sessionLabel: project · title · age", () => {
+  const now = Date.parse("2026-12-13T12:00:00Z");
+  assert.equal(sessionLabel({ cwd: "/p/gmail", title: "Fix login", at: now - 5 * 60000 }, now), "gmail · Fix login · 5m");
+  assert.equal(sessionLabel({ cwd: "/p/gmail", title: "x".repeat(50), at: now - 3 * 3600000 }, now), `gmail · ${"x".repeat(35)}… · 3h`);
+  assert.equal(sessionLabel({ cwd: "/p/a", title: "", at: now - 2 * 86400000 }, now), "a · 2d");
+});
+
+test("/restart asks; Restart starts claude --resume beside the old terminal, which then ends; the topic stays", async () => {
+  const s = await setup();
+  s.state.agents.t1.session_id = SID;
+  await s.commands.handle(s.msg("/restart"));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0];
+  assert.deepEqual(kb.map(b => b.text), ["Restart", "Cancel"]);
+  await s.press(kb[0].callback_data);
+  const start = s.hc.calls.find(c => c[0] === "startClaude");
+  assert.deepEqual(start, ["startClaude", { id: "spA", name: "gmail", folder: "/p/t1" }, "tbA2", ["claude", "--resume", SID]]);
+  const i = s.hc.calls.indexOf(start);
+  assert.deepEqual(s.hc.calls.slice(i + 1).map(c => c.slice(0, 2)), [["kill", "t1"], ["rm", "t1"]]);
+  const next = start.length && Object.keys(s.state.agents).find(a => a !== "t1");
+  assert.equal(s.state.agents[next].topic_id, s.topic);
+  assert.equal(s.state.agents.t1, undefined);
+  assert.ok(s.api.of("sendMessage").some(c => c.params.message_thread_id === s.topic && /^Restarted in <code>\/p\/t1<\/code>/.test(c.params.text)));
+  assert.equal(s.api.of("editMessageText").at(-1).params.text, "Restarted on the same session.");
+  // The old terminal ending closes nothing.
+  for (const c of s.herd.apply({ terminals: [] })) await s.sync.handle(c);
+  assert.equal(s.api.of("closeForumTopic").length, 0);
+});
+
+test("/restart with no session id starts a new session and keeps the topic", async () => {
+  const s = await setup();
+  await s.commands.handle(s.msg("/restart"));
+  await s.press(s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.deepEqual(s.hc.calls.find(c => c[0] === "startClaude")[3], ["claude"]);
+  assert.match(s.api.of("editMessageText").at(-1).params.text, /new session/);
+  assert.equal(Object.values(s.state.agents)[0].topic_id, s.topic);
+});
+
+test("/restart: Cancel, a replaced question, and the root topic", async () => {
+  const s = await setup();
+  await s.commands.handle(s.msg("/restart"));
+  const first = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0];
+  await s.commands.handle(s.msg("/restart"));
+  const second = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0];
+  await s.press(first[0].callback_data);
+  assert.equal(s.api.of("answerCallbackQuery").at(-1).params.text, "This question is no longer open.");
+  await s.press(second[1].callback_data);
+  assert.equal(s.api.of("editMessageText").at(-1).params.text, "Not restarted.");
+  assert.equal(s.hc.calls.filter(c => c[0] === "startClaude").length, 0);
+  await s.commands.handle(s.msg("/restart", { thread: null }));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /agent's topic/);
+});
+
+test("/resume <id> starts claude --resume in the session's folder, in its open space", async () => {
+  const dir = await sessionsDir([{ id: SID, cwd: "/p/gmail", prompt: "fix the login", at: Date.now() }]);
+  const s = await setup({ sessionsDir: dir });
+  await s.commands.handle(s.msg(`/resume ${SID}`, { thread: null }));
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spA", name: "gmail", folder: "/p/gmail" }, "tbA2", ["claude", "--resume", SID]]);
+  assert.match(s.api.of("editMessageText").at(-1).params.text, /Open its topic →/);
+});
+
+test("/resume: not an id, no such session, a session that runs, and an agent's topic", async () => {
+  const dir = await sessionsDir([{ id: SID, cwd: "/p/gmail", prompt: "x", at: Date.now() }]);
+  const s = await setup({ sessionsDir: dir });
+  await s.commands.handle(s.msg("/resume abc", { thread: null }));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /is not a session id/);
+  await s.commands.handle(s.msg(`/resume ${SID2}`, { thread: null }));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /No session/);
+  s.state.agents.t1.session_id = SID;
+  await s.commands.handle(s.msg(`/resume ${SID}`, { thread: null }));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, new RegExp(`runs already. <a href="https://t.me/c/1/${s.topic}">`));
+  assert.equal(s.hc.calls.filter(c => c[0] === "startClaude").length, 0);
+  await s.commands.handle(s.msg(`/resume ${SID}`));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /root topic/);
+});
+
+test("/resume alone lists the recent sessions, newest first; a press goes on with one", async () => {
+  const now = Date.parse("2026-12-13T12:00:00Z");
+  const dir = await sessionsDir([
+    { id: SID, cwd: "/p/gmail", prompt: "fix the login", at: now - 3600000 },
+    { id: SID2, cwd: "/p/notes", prompt: "first prompt", title: "Notes sync", at: now - 60000 },
+  ]);
+  const s = await setup({ sessionsDir: dir });
+  await s.commands.handle(s.msg("/resume", { thread: null }));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard;
+  assert.deepEqual(kb.map(r => r[0].text), ["notes · Notes sync · 1m", "gmail · fix the login · 1h"]);
+  await s.press(kb[1][0].callback_data);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spA", name: "gmail", folder: "/p/gmail" }, "tbA2", ["claude", "--resume", SID]]);
+});
+
+test("Restart session in an ended topic goes on with the session in its last folder", async () => {
+  const s = await setup();
+  s.state.agents.t1.session_id = SID;
+  s.state.agents.t1.cwd = "/p/notes";
+  for (const c of s.herd.apply({ terminals: [] })) await s.sync.handle(c);
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0];
+  assert.deepEqual(kb.map(b => b.text), ["Restart session", "Delete topic"]);
+  assert.equal(s.state.ended[0].cwd, "/p/notes");
+  await s.press(kb[0].callback_data);
+  assert.deepEqual(s.hc.calls.at(-1), ["startClaude", { id: "spB", name: "notes", folder: "/p/notes" }, null, ["claude", "--resume", SID]]);
+});
+
+test("an ended topic with no session id has no Restart session button", async () => {
+  const s = await setup();
+  for (const c of s.herd.apply({ terminals: [] })) await s.sync.handle(c);
+  assert.deepEqual(s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0].map(b => b.text), ["Delete topic"]);
+});
+
+test("/restart with no session id: a topic the new terminal asks for meanwhile is the handed-over one", async () => {
+  const s = await setup();
+  // Herdr reports the new terminal before the run returns: its topic is being made while /restart hands the old one over.
+  const start = s.hc.startClaude;
+  s.hc.startClaude = async (...a) => {
+    const r = await start(...a);
+    for (const c of s.herd.apply({ terminals: [term("t1"), term(r.address)] })) s.sync.handle(c);
+    return r;
+  };
+  await s.commands.handle(s.msg("/restart"));
+  await s.press(s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0][0].callback_data);
+  await tick(); await tick();
+  assert.equal(s.api.of("createForumTopic").length, 0);
+  assert.deepEqual(Object.values(s.state.agents).map(a => a.topic_id), [s.topic]);
+});
+
+test("/claude: Compact types /compact in the agent; Context & cost answers in the topic", async () => {
+  const s = await setup();
+  await s.commands.handle(s.msg("/claude"));
+  const kb = s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard;
+  assert.deepEqual(kb.flat().map(b => b.text), ["🗜 Compact", "🧠 Context & cost"]);
+  await s.press(kb[0][0].callback_data);
+  assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", "/compact"]);
+  assert.equal(s.api.of("answerCallbackQuery").at(-1).params.text, "Sent /compact");
+  // The buttons stay; the card is the bridge's own answer, nothing is typed in the agent.
+  const sends = s.hc.calls.filter(c => c[0] === "send").length;
+  await s.commands.handle({ callback_query: { id: "q", data: kb[0][1].callback_data, from: { id: 7 }, message: { message_id: 9, message_thread_id: s.topic, chat: { id: -1001 } } } });
+  assert.equal(s.hc.calls.filter(c => c[0] === "send").length, sends);
+  const card = s.api.of("sendMessage").at(-1).params;
+  assert.equal(card.message_thread_id, s.topic);
+  assert.match(card.text, /^<b>/);
+});
+
+test("/claude: in the root topic a hint; a press while the agent waits at a dialog is refused", async () => {
+  const s = await setup({ terminals: [term("t1", "blocked")] });
+  await s.commands.handle(s.msg("/claude", { thread: null }));
+  assert.match(s.api.of("sendMessage").at(-1).params.text, /agent's topic/);
+  await s.commands.handle(s.msg("/claude"));
+  await s.press(s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard[0][0].callback_data);
+  assert.equal(s.hc.calls.filter(c => c[0] === "send").length, 0);
+  assert.match(s.api.of("answerCallbackQuery").at(-1).params.text, /waiting at a dialog/);
+});
+
+test("/resume lists only the sessions no Claude Code runs; a running one by id is refused", async () => {
+  const now = Date.parse("2026-12-13T12:00:00Z");
+  const dir = await sessionsDir([
+    { id: SID, cwd: "/p/gmail", prompt: "fix the login", at: now - 3600000 },
+    { id: SID2, cwd: "/p/notes", prompt: "open elsewhere", at: now - 60000 },
+  ]);
+  const s = await setup({ sessionsDir: dir, live: [SID2] });
+  await s.commands.handle(s.msg("/resume", { thread: null }));
+  assert.deepEqual(s.api.of("sendMessage").at(-1).params.reply_markup.inline_keyboard.map(r => r[0].text), ["gmail · fix the login · 1h"]);
+  await s.commands.handle(s.msg(`/resume ${SID2}`, { thread: null }));
+  assert.equal(s.api.of("sendMessage").at(-1).params.text, "This session runs already in a terminal on this Mac.");
+  assert.equal(s.hc.calls.filter(c => c[0] === "startClaude").length, 0);
 });
