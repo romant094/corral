@@ -659,6 +659,15 @@ const MARK_COLORS = { M: "blocked", A: "done", D: "ansi9" };
 const markColor = (mark) => theme()[MARK_COLORS[mark]] ?? theme().muted;
 const badge = (mark) => div().px(5).rounded(4).bg(wash(markColor(mark))).font_family("Geist Mono").text_size(10)
   .text_color(markColor(mark)).flex_none().child(mark);
+// `git diff --numstat` output by path. A binary file has "-" for both counts.
+const numstatCounts = (text) => {
+  const counts = {};
+  for (const line of text.split("\n")) {
+    const [add, del, ...rest] = line.split("\t");
+    if (rest.length) counts[rest.join("\t")] = add === "-" ? { add: 0, del: 0, bin: true } : { add: Number(add) || 0, del: Number(del) || 0 };
+  }
+  return counts;
+};
 // `git diff` output as rows: hunk headers, context, added and removed lines with old and new line numbers.
 const parseDiff = (text) => {
   const lines = [];
@@ -717,14 +726,20 @@ const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "s
 const IMAGE_MAX = 20 * 1024 * 1024;
 // image() takes only a path inside Herdr's home, so a picture is shown from a copy there.
 // A new name for each open: GPUI keeps a decoded picture by its path, and a changed file would show the old one.
+// A new copy removes the older ones, except `keep`: the pictures the panel still shows.
 const PREVIEW_DIR = "corral/cache";
-const previewCopy = async (bytes, ext, seq) => {
+const previewPath = async (ext, tag, keep) => {
   const dir = `${appHome()}/${PREVIEW_DIR}`;
   await fs.mkdir(dir, { recursive: true });
-  for (const name of await fs.readdir(dir)) await fs.unlink(`${dir}/${name}`).catch(() => {});
-  const name = `preview-${Date.now()}-${seq}.${ext}`;
-  await fs.writeFile(`${dir}/${name}`, bytes);
-  return `${PREVIEW_DIR}/${name}`;
+  for (const name of await fs.readdir(dir)) {
+    if (!keep.includes(`${PREVIEW_DIR}/${name}`)) await fs.unlink(`${dir}/${name}`).catch(() => {});
+  }
+  return `${PREVIEW_DIR}/preview-${Date.now()}-${tag}.${ext}`;
+};
+const previewCopy = async (bytes, ext, tag, keep) => {
+  const src = await previewPath(ext, tag, keep);
+  await fs.writeFile(`${appHome()}/${src}`, bytes);
+  return src;
 };
 // How many git-ignored paths the Files tree dims by name.
 const IGNORED_MAX = 2000;
@@ -763,6 +778,37 @@ const imageSize = (b, ext) => {
     return null;
   }
   return null;
+};
+// One side of a binary file's diff: its size in bytes, and its picture when `ext` is an image format.
+// `at` is { file } on disk or { blob } in git ("HEAD:path"). Answers null when there is no such file or blob.
+// exec answers stdout as text, which breaks bytes: git writes a blob into the cache file itself.
+const binarySide = async (root, at, ext, tag, keep) => {
+  const st = at.file ? await exec("stat", ["-f", "%z", at.file], { timeout: 10000 })
+    : await exec("git", ["cat-file", "-s", at.blob], { cwd: root, timeout: 20000 });
+  if (st.code !== 0) return null;
+  const size = Number(st.stdout.trim());
+  if (!ext) return { size };
+  if (size > IMAGE_MAX) return { size, note: "Image is over 20 MiB." };
+  let bytes, src = null;
+  if (at.file) bytes = await fs.readFile(at.file);
+  else {
+    src = await previewPath(ext, tag, keep);
+    const r = await exec("sh", ["-c", 'git cat-file blob "$1" > "$2"', "sh", at.blob, `${appHome()}/${src}`], { cwd: root, timeout: 20000 });
+    if (r.code !== 0) return { size, note: "Can't show this image." };
+    bytes = await fs.readFile(`${appHome()}/${src}`);
+  }
+  const dims = imageSize(bytes, ext);
+  if (!dims && ext !== "svg") return { size, note: "Can't show this image." };
+  return { size, image: { ext, ...dims, src: src ?? await previewCopy(bytes, ext, tag, keep) } };
+};
+// A new file's line count, or `bin` for a binary file. The reader refuses bytes that are not UTF-8 and gives null
+// over 1 MiB: git counts such a file, as `git diff --numstat` counts a tracked one ("-" for a binary file).
+const newFileCount = async (at) => {
+  const text = await readTextFile(at).catch(() => "\u0000");
+  if (text != null) return text.includes("\u0000") ? { add: 0, del: 0, bin: true } : { add: text.split("\n").length, del: 0 };
+  const r = await exec("git", ["diff", "--no-index", "--numstat", "--", "/dev/null", at], { timeout: 10000 }).catch(() => null);
+  const [add] = (r?.stdout ?? "").split("\t");
+  return add === "-" ? { add: 0, del: 0, bin: true } : { add: Number(add) || 0, del: 0 };
 };
 // "Today 2:01 AM", "Yesterday 9:56 PM", "Nov 9, 11:15 PM", with the year when it isn't this one.
 const logDate = (sec) => {
@@ -910,6 +956,9 @@ const glyphButton = (C, id, tip, glyph, color, onClick) => div().id(id).size(22)
   .tooltip(tip).on_click((e, cx) => { cx.stop_propagation(); onClick(e, cx); }).child(glyph);
 // A small monospaced figure, as in "+12 −3".
 const monoNum = (text, color) => div().font_family("Geist Mono").text_size(11).text_color(color).flex_none().child(text);
+// A changed file's line counts, or "bin" for a binary file: git counts no lines in it.
+const fileCounts = (C, f) => f.bin ? [monoNum("bin", C.muted)]
+  : [monoNum(`+${f.add}`, theme().done), f.del > 0 ? monoNum(`−${f.del}`, C.danger) : null].filter(Boolean);
 // A thin vertical line between groups of controls.
 const vbar = (C, height = 16) => div().w(1).h(height).flex_none().bg(C.line);
 const limitPill = (C, items, title, titleColor, border) => h_flex().h(34).px(12).gap(10).items_center().rounded(7).flex_none()
@@ -1424,11 +1473,7 @@ export default class Board extends View {
             const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1] ?? (block.includes("\ndetached") ? "detached" : "");
             next.worktrees.push({ path, branch });
           }
-          const counts = {};
-          for (const line of numstat.stdout.split("\n")) {
-            const [add, del, ...rest] = line.split("\t");
-            if (rest.length) counts[rest.join("\t")] = { add: Number(add) || 0, del: Number(del) || 0 };
-          }
+          const counts = numstatCounts(numstat.stdout);
           for (const line of status.stdout.split("\n")) {
             if (line.length < 4) continue;
             const xy = line.slice(0, 2);
@@ -1440,8 +1485,8 @@ export default class Board extends View {
             if (untracked) {
               const at = `${next.root}/${path}`;
               this.newLines ??= new Map();
-              if (!this.newLines.has(at)) this.newLines.set(at, ((await readTextFile(at).catch(() => null)) ?? "").split("\n").length);
-              n = { add: this.newLines.get(at), del: 0 };
+              if (!this.newLines.has(at)) this.newLines.set(at, await newFileCount(at));
+              n = this.newLines.get(at);
             }
             next.files.push({ path, mark, untracked, ...n });
           }
@@ -1541,7 +1586,7 @@ export default class Board extends View {
         else {
           const bytes = await fs.readFile(path);
           const dims = imageSize(bytes, ext);
-          next = dims || ext === "svg" ? { image: { ext, ...dims, src: await previewCopy(bytes, ext, seq) }, size: bytes.length }
+          next = dims || ext === "svg" ? { image: { ext, ...dims, src: await previewCopy(bytes, ext, `file-${seq}`, this.previews()) }, size: bytes.length }
             : { note: "Can't show this image.", size: bytes.length };
         }
       } catch { next = { note: "Can't show this image." }; }
@@ -1569,18 +1614,42 @@ export default class Board extends View {
     if (!sel || !g.root) { this.diff = null; return; }
     const key = `${g.root}|${JSON.stringify(sel)}`;
     if (this.diff?.key === key) return;
-    this.diff = { key, path: sel.path, lines: this.diff?.path === sel.path ? this.diff.lines : null };
+    // The same file keeps its old diff on screen until the new one is read.
+    const was = this.diff?.path === sel.path ? this.diff : {};
+    this.diff = { key, path: sel.path, lines: was.lines ?? null, sides: was.sides ?? null, note: was.note ?? null };
     cx.spawn(async (cx) => {
-      let lines = [];
-      if (sel.untracked) {
-        const text = await readTextFile(`${g.root}/${sel.path}`) ?? "";
-        lines = text.split("\n").map((t, i) => ({ kind: "add", old: "", now: i + 1, text: t }));
-      } else {
-        const r = await exec("git", ["diff", "HEAD", "--", sel.path], { cwd: g.root, timeout: 10000 }).catch(() => null);
-        lines = parseDiff(r?.stdout ?? "");
-      }
-      if (this.diff?.key === key) { this.diff.lines = lines; cx.notify(); }
+      let next;
+      // A failure says so: a read that throws must not leave "Loading…" for ever.
+      try {
+        const abs = `${g.root}/${sel.path}`;
+        if (sel.bin) {
+          next = { sides: await this.loadSides(g.root, sel.path, sel.mark === "A" ? null : { blob: `HEAD:${sel.path}` },
+            sel.mark === "D" ? null : { file: abs }) };
+        } else if (sel.untracked) {
+          const text = await readTextFile(abs).catch(() => null);
+          next = text == null ? { note: "Can't show this file: it is gone or over 1 MiB." }
+            : { lines: text.split("\n").map((t, i) => ({ kind: "add", old: "", now: i + 1, text: t })) };
+        } else {
+          const r = await exec("git", ["diff", "HEAD", "--", sel.path], { cwd: g.root, timeout: 10000 }).catch(() => null);
+          next = { lines: parseDiff(r?.stdout ?? "") };
+        }
+      } catch { next = { note: "Can't show this diff." }; }
+      if (this.diff?.key === key) { Object.assign(this.diff, { lines: null, sides: null, note: null }, next); cx.notify(); }
     });
+  }
+  // The two sides of a binary file's diff: `old` and `now` say where each one's bytes are, null for an added or a deleted file.
+  async loadSides(root, path, old, now) {
+    const ext = imageExt(path);
+    const tag = this.sidesSeq = (this.sidesSeq ?? 0) + 1;
+    const keep = this.previews();
+    const before = old && await binarySide(root, old, ext, `${tag}-old`, keep);
+    const after = now && await binarySide(root, now, ext, `${tag}-new`, [...keep, before?.image?.src].filter(Boolean));
+    return { image: !!ext, old: before, now: after };
+  }
+  // The picture copies the panel still shows: a new copy leaves them in the cache.
+  previews() {
+    const sides = (s) => s ? [s.old?.image?.src, s.now?.image?.src] : [];
+    return [this.file?.image?.src, ...sides(this.diff?.sides), ...sides(this.commitFile?.sides)].filter(Boolean);
   }
   async reload() {
     // A read that never came back must not stop the updates for good.
@@ -2729,15 +2798,11 @@ export default class Board extends View {
       const names = await git(["diff-tree", "-r", "-M", "--no-commit-id", "--name-status", ...range]);
       if (this.logSel !== hash) return;
       const [email, ...body] = (meta?.stdout ?? "").split("\x1f");
-      const counts = {};
-      for (const line of (nums?.stdout ?? "").split("\n")) {
-        const [add, del, ...rest] = line.split("\t");
-        if (rest.length) counts[rest.join("\t")] = { add: Number(add) || 0, del: Number(del) || 0 };
-      }
+      const counts = numstatCounts(nums?.stdout ?? "");
       const files = (names?.stdout ?? "").split("\n").filter(Boolean).map(line => {
         const [status, ...paths] = line.split("\t");
         const path = paths[paths.length - 1];
-        return { path, mark: status[0], add: counts[path]?.add ?? 0, del: counts[path]?.del ?? 0 };
+        return { path, mark: status[0], add: 0, del: 0, ...counts[path] };
       });
       this.commit = { hash, email, body: body.join("\x1f").trim(), files };
       cx.notify();
@@ -2748,12 +2813,23 @@ export default class Board extends View {
     const c = this.commitAt(this.logSel);
     const root = gitState().root;
     if (!c || !root) return;
-    this.commitFile = { hash: c.hash, path: f.path, mark: f.mark, add: f.add, del: f.del, lines: null };
+    this.commitFile = { hash: c.hash, path: f.path, mark: f.mark, add: f.add, del: f.del, bin: f.bin, lines: null, sides: null, note: null };
     cx.spawn(async (cx) => {
-      const args = c.parents[0] ? ["diff", "-M", c.parents[0], c.hash, "--", f.path] : ["show", "--format=", c.hash, "--", f.path];
-      const r = await exec("git", args, { cwd: root, timeout: 20000 }).catch(() => null);
+      let next;
+      // A failure says so: a git call that throws must not leave "Loading…" for ever.
+      try {
+        const parent = c.parents[0];
+        if (f.bin) {
+          next = { sides: await this.loadSides(root, f.path, parent && f.mark !== "A" ? { blob: `${parent}:${f.path}` } : null,
+            f.mark === "D" ? null : { blob: `${c.hash}:${f.path}` }) };
+        } else {
+          const args = parent ? ["diff", "-M", parent, c.hash, "--", f.path] : ["show", "--format=", c.hash, "--", f.path];
+          const r = await exec("git", args, { cwd: root, timeout: 20000 }).catch(() => null);
+          next = { lines: parseDiff(r?.stdout ?? "") };
+        }
+      } catch { next = { note: "Can't show this diff." }; }
       if (this.commitFile?.hash !== c.hash || this.commitFile.path !== f.path) return;
-      this.commitFile.lines = parseDiff(r?.stdout ?? "");
+      Object.assign(this.commitFile, next);
       cx.notify();
     });
   }
@@ -3026,7 +3102,6 @@ export default class Board extends View {
     const d = this.commit?.hash === c.hash ? this.commit : null;
     const g = gitState();
     this.commitCollapsed ??= new Set();
-    const num = monoNum;
     const more = d?.body ? d.body.split("\n").slice(1).join("\n").trim() : "";
     const open = this.commitFile?.hash === c.hash ? this.commitFile.path : null;
     const sel = C.sel;
@@ -3036,8 +3111,7 @@ export default class Board extends View {
       .items_center().rounded(5).cursor_pointer().bg(open === f.path ? sel : C.card).hover(s => s.bg(open === f.path ? sel : C.bar))
       .child(div().w(14).flex_none().font_family("Geist Mono").text_size(11).font_semibold().text_color(markColor(f.mark)).child(f.mark))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(C.ink).child(f.path.split("/").pop()))
-      .child(num(`+${f.add}`, theme().done))
-      .when(f.del > 0, el => el.child(num(`−${f.del}`, C.danger)));
+      .children(fileCounts(C, f));
     const dirRow = (r) => h_flex().h(COMMIT_ROW - 1).pl(8 + r.depth * TREE_STEP).pr(8).gap(6).items_center()
       .rounded(5).cursor_pointer().hover(s => s.bg(C.bar)).text_size(12)
       .child(svg(`mods/${MOD}/icons/${this.commitCollapsed.has(r.path) ? "chevron-right" : "chevron-down"}.svg`)
@@ -3248,11 +3322,9 @@ export default class Board extends View {
     const file = this.commitFile?.hash === this.logSel ? this.commitFile : null;
     const details = this.panel(C).size_full().child(this.commitPanel(C));
     const diff = file && this.panel(C).size_full()
-      .child(this.panelHeader(C, `${g.root}/${file.path}`, [badge(file.mark),
-        div().font_family("Geist Mono").text_size(11).text_color(theme().done).flex_none().child(`+${file.add}`),
-        file.del ? div().font_family("Geist Mono").text_size(11).text_color(C.danger).flex_none().child(`−${file.del}`) : null].filter(Boolean))
+      .child(this.panelHeader(C, `${g.root}/${file.path}`, [badge(file.mark), ...fileCounts(C, file)])
         .child(xButton(C, "commit-diff-close", "Close the diff", (_e, cx) => { this.commitFile = null; cx.notify(); })))
-      .child(file.lines ? this.diffList(C, "commit-diff", file.lines) : this.empty(C, "Loading…"));
+      .child(file.lines ? this.diffList(C, "commit-diff", file.lines) : file.sides ? this.sidesView(C, file.sides) : this.empty(C, file.note ?? "Loading…"));
     const panel = (size, min, max, child, pad) => {
       const p = size == null ? resizable_panel() : resizable_panel().size(size).size_range(min, max);
       return p.child(div().size_full().when(pad === "r", el => el.pr(6)).when(pad === "x", el => el.px(6)).when(pad === "l", el => el.pl(6)).child(child));
@@ -4089,7 +4161,6 @@ export default class Board extends View {
     if (g.folder !== this.folder) return this.loading(C);
     if (!g.root) return this.empty(C, `${tilde(this.folder)} is not a git repository.`);
     const sel = g.files.find(f => f.path === this.changeSel) ?? g.files[0];
-    const num = monoNum;
     const asTree = changeTree();
     const pick = (path) => (_e, cx) => { this.changeSel = path; this.treeFocus?.focus(); this.loadDiff(cx); cx.notify(); };
     const menu = (path, abs) => (e, cx) => {
@@ -4110,8 +4181,7 @@ export default class Board extends View {
           .child(div().text_size(12).font_medium().text_color(C.ink).truncate().child(parts[parts.length - 1]))
           .when(!asTree, el => el.child(div().font_family("Geist Mono").text_size(10).text_color(C.muted).truncate()
             .child(parts.slice(0, -1).join("/") || "."))))
-        .child(num(`+${f.add}`, theme().done))
-        .when(f.del > 0, el => el.child(num(`−${f.del}`, C.danger)));
+        .children(fileCounts(C, f));
     };
     const dirRow = (r) => h_flex().id(`change-dir-${r.path}`).h(26).flex_none().pl(8 + r.depth * TREE_STEP).pr(8).gap(6).items_center()
       .rounded(5).cursor_pointer().hover(s => s.bg(C.bar)).text_size(12)
@@ -4135,15 +4205,35 @@ export default class Board extends View {
       body.push(this.empty(C, "No uncommitted changes."));
     } else {
       const abs = `${g.root}/${sel.path}`;
-      body.push(this.panelHeader(C, abs, [num(`+${sel.add}`, theme().done), sel.del ? num(`−${sel.del}`, C.danger) : null].filter(Boolean))
+      body.push(this.panelHeader(C, abs, fileCounts(C, sel))
         .when(sel.mark !== "D", el => el.child(this.toolButton(C, "view-file", "View file", null, "Show the whole file in Files",
           (_e, cx) => this.revealFile(abs, cx))))
         .child(this.toolButton(C, "copy-diff-path", "Copy path", "copy", "Copy the full path", this.copyPath(abs))));
-      const lines = this.diff?.path === sel.path ? this.diff.lines : null;
-      body.push(lines ? this.diffList(C, "diff", lines) : this.empty(C, "Loading…"));
+      const d = this.diff?.path === sel.path ? this.diff : null;
+      body.push(d?.lines ? this.diffList(C, "diff", d.lines) : d?.sides ? this.sidesView(C, d.sides) : this.empty(C, d?.note ?? "Loading…"));
     }
     return this.pathKeys(v_flex().size_full().px(24).pt(14).pb(16).bg(C.bg), () => sel && `${g.root}/${sel.path}`)
       .child(this.split("changes", list, this.panel(C).size_full().children(body)));
+  }
+  // A binary file's diff: the old and the new picture side by side, each with its size; for another binary file, its sizes.
+  sidesView(C, sides) {
+    const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
+    const both = !!sides.old && !!sides.now;
+    const shown = [["Before", sides.old], ["After", sides.now]].filter(([, s]) => s);
+    if (!sides.image) return v_flex().size_full().items_center().justify_center().gap(6)
+      .child(div().text_size(13).text_color(C.muted).child("Binary file."))
+      .when(shown.length > 0, el => el.child(div().text_size(11).text_color(C.dim)
+        .child(shown.map(([label, s]) => both ? `${label}: ${kb(s.size)}` : kb(s.size)).join(" · "))));
+    if (!shown.length) return this.empty(C, "Can't show this image.");
+    // Each picture at its own size in pixels, never bigger; a bigger one is fitted to its half with its proportions kept.
+    return h_flex().flex_1().min_h(0).p(16).gap(16).children(shown.map(([label, s]) => {
+      const pic = s.image;
+      const facts = [both ? label : null, pic?.w ? `${pic.w} × ${pic.h} px` : null, kb(s.size)].filter(Boolean).join(" · ");
+      return v_flex().flex_1().min_w(0).h_full().gap(8)
+        .child(div().flex_none().text_center().text_size(11).text_color(C.muted).child(facts))
+        .child(div().flex_1().min_h(0).flex().items_center().justify_center().text_size(13).text_color(C.muted)
+          .child(pic ? (pic.w ? image(pic.src).w(pic.w).h(pic.h).max_w_full().max_h_full() : image(pic.src).size_full()) : s.note));
+    }));
   }
   // Diff rows with old and new line numbers, tinted by kind.
   diffList(C, id, lines) {

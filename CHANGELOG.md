@@ -2,6 +2,11 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.24
+
+- Changes: a changed image shows the old and the new picture side by side, each with its size in pixels and in bytes, not "Loading…" for ever. An added image shows the new picture, a deleted one the old picture. The diff of a commit in Log does the same.
+- Changes and Log: another binary file shows "Binary file." and its size before and after. In the list, a binary file is marked `bin` in place of `+1`.
+
 ## 0.1.23
 
 - Telegram: after `/new`, the answer in the root topic links to the agent's new topic.

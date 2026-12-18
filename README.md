@@ -172,6 +172,10 @@ Right-click a branch for: new branch or worktree from it, checkout, update, push
 
 `git status` and `git diff HEAD` of the agent's folder, refreshed every 4 seconds. The files show as a folder tree or a flat list ("Group by directory", kept per repository). Click a file for its diff.
 
+![Changes: an image](docs/images/changes-image.png)
+
+A changed image shows the old picture and the new one side by side, each with its size in pixels and in bytes. An added image shows the new picture, a deleted one the old picture. Another binary file shows its size before and after. In the list, a binary file is marked `bin` in place of line counts. The diff of a commit in Log does the same.
+
 ## Telegram
 
 Work with the agents from a Telegram group with Topics. The root topic (General by default) starts agents and pins a dashboard of all of them. Every live Claude Code agent gets a topic of its own, named like its card, `[project] session title`: its status is the topic icon, the reply that ends its turn arrives when it finishes (formatted as the Formatter options say), and its screen with one button per option arrives when it waits for you ("Chat about this" too). What you write in the topic goes to the agent, and so do photos and files. A voice message or a video note is transcribed on your Mac, posted under it as `🎙 <text>` and handled like typed text; the bot puts 👀 on a message the agent got. While the agent works, one silent line in its topic shows the time, the step and the current tool call (`⚡ Working · 0:42 · step 6`, `🔧 Edit src/app.js`); when the turn ends, it says how (`✅ Done · 1:23 · 9 steps`, `❓ Waiting`, `⏹ Stopped`). A reply to an earlier message reaches the agent with a line saying which message it answers, and with that message's photo or file. A keyboard with the commands sits under the message field (the keyboard icon opens it; `/help` brings it back).
