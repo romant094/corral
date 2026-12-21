@@ -68,7 +68,12 @@ export async function lastReply(pid, dir = sessionsDir()) {
 
 // ---------------------------------------------------------------- the current turn, for the status line
 
-export const newTurn = () => ({ steps: 0, label: null });
+// `ends` counts the turns that ended while background agents still ran, and `over` says the
+// last of them has no prompt after it yet: Claude's status stays working until those agents
+// finish, so only the transcript tells that the turn is over.
+// `said`: the last prompts a person typed, as { at, text }, so the topic shows them too.
+export const newTurn = () => ({ steps: 0, label: null, ends: 0, over: false, said: [] });
+const SAID_KEEP = 20;
 
 const short = (s, n = 80) => {
   const t = String(s ?? "").replace(/\s+/g, " ").trim();
@@ -112,13 +117,34 @@ function isPrompt(d) {
   return !(Array.isArray(content) && content.some(b => b?.type === "tool_result"));
 }
 
+// The end of a main-thread turn with background agents still running.
+const endsInBackground = (d) => d.type === "system" && d.subtype === "turn_duration" && Number(d.pendingBackgroundAgentCount) > 0;
+
+// A prompt a person typed (in the terminal or, through hc, from Telegram); not a
+// background agent's note, a slash command or a shell line.
+const typed = (d) => d.origin?.kind === "human" && d.promptSource === "typed";
+
+// Claude wraps a pasted block (a long Telegram message the bridge typed, say) in
+// <pasted_content id="…"> tags: without them the text is the one that was sent.
+const unwrapPastes = (s) => s.replace(/<\/?pasted_content\b[^>]*>/g, "");
+
+const promptText = (content) => unwrapPastes(Array.isArray(content)
+  ? content.filter(b => b?.type === "text" && typeof b.text === "string").map(b => b.text).join("\n")
+  : String(content ?? "")).trim();
+
 // One transcript line into the turn so far: a prompt starts it again, a tool call is a step.
 export function applyLine(turn, line, cwd) {
-  if (!line.includes('"user"') && !line.includes('"assistant"')) return turn;
+  if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"turn_duration"')) return turn;
   let d;
   try { d = JSON.parse(line); } catch { return turn; }
   if (d.isSidechain) return turn;
-  if (isPrompt(d)) { turn.steps = 0; turn.label = null; return turn; }
+  if (endsInBackground(d)) { turn.ends = (turn.ends ?? 0) + 1; turn.over = true; return turn; }
+  if (isPrompt(d)) {
+    Object.assign(turn, { steps: 0, label: null, over: false });
+    const text = typed(d) && promptText(d.message?.content);
+    if (text) turn.said = [...(turn.said ?? []), { at: String(d.timestamp ?? ""), text }].slice(-SAID_KEEP);
+    return turn;
+  }
   if (d.type !== "assistant" || !Array.isArray(d.message?.content)) return turn;
   for (const b of d.message.content) {
     if (b?.type !== "tool_use") continue;

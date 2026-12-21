@@ -28,9 +28,11 @@ export function lineText({ outcome = null, ms, steps = 0, label = null }) {
 const DAY = 24 * 3600 * 1000;
 
 // post(agent, text) → the sent message: the caller puts it in the agent's topic.
-// read(agent, track) → { steps, label } of the turn; `track` is the reader's own place to keep.
+// read(agent, track) → { steps, label, ends, over } of the turn; `track` is the reader's own place to keep.
+// onEnd(agent): a turn ended while Claude's status stays working (background agents still
+// run): its line is closed here, and the caller posts the reply. The next prompt gets a new line.
 export function makeStatus({
-  api, chat_id, post, read, log = () => {}, now = () => Date.now(),
+  api, chat_id, post, read, onEnd = async () => {}, log = () => {}, now = () => Date.now(),
   tickMs = 5000, timeMs = 30000, settleMs = 5000,
 }) {
   const lines = new Map(); // address → the open line
@@ -57,15 +59,40 @@ export function makeStatus({
     l.at = now();
   }
 
+  // A turn ended in the transcript while the status stays working: the line says Done, and the reply goes.
+  async function endTurn(l) {
+    if (l.message_id) await edit(l, textOf(l, "done"), true);
+    Object.assign(l, { message_id: null, text: null, between: true });
+    await onEnd(l.agent);
+  }
+
+  // The next prompt after such an end: a new line, with its own clock.
+  async function nextTurn(l) {
+    const t = now();
+    const text = lineText({ ms: 0, steps: l.turn.steps, label: l.turn.label });
+    const msg = await post(l.agent, text);
+    Object.assign(l, { started: t, message_id: msg?.message_id ?? null, text, shown: keyOf(l), at: now(), between: false });
+  }
+
   // One look at the turn. A tick that finds the line closed (the turn ended meanwhile) leaves it to finish.
   function tick(address) {
     const l = lines.get(address);
-    if (!l || l.work || !l.message_id) return l?.work;
+    if (!l || l.work || (!l.message_id && !l.between)) return l?.work;
     l.work = (async () => {
       await refresh(l);
-      if (l.closed || now() < pausedUntil) return;
+      if (l.closed) return;
+      if ((l.turn.ends ?? 0) !== l.ends) {
+        l.ends = l.turn.ends ?? 0;
+        await endTurn(l);
+      }
+      if (l.closed) return;
+      if (l.between) {
+        if (!l.turn.over) await nextTurn(l);
+        return;
+      }
+      if (now() < pausedUntil) return;
       if (keyOf(l) !== l.shown || now() - l.at >= timeMs) await edit(l, textOf(l), false);
-    })().finally(() => { l.work = null; });
+    })().catch(err => log(`status ${address}: ${err.message}`)).finally(() => { l.work = null; });
     return l.work;
   }
 
@@ -86,10 +113,13 @@ export function makeStatus({
       address: agent.address, agent, track: {}, turn: { steps: 0, label: null },
       started: since > 0 && since <= t && t - since < DAY ? since : t,
       message_id: null, text: null, shown: null, at: t, timer: null, settle: null, work: null, closed: false,
+      ends: 0, between: false,
     };
     lines.set(agent.address, l);
     l.ready = (async () => {
       await refresh(l);
+      // Turns that ended before this line are not its own.
+      l.ends = l.turn.ends ?? 0;
       const text = textOf(l);
       const msg = await post(agent, text);
       Object.assign(l, { message_id: msg?.message_id ?? null, text, shown: keyOf(l), at: now() });

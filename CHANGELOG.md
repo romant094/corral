@@ -2,6 +2,12 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.25
+
+- Telegram: a prompt you type in the agent's terminal shows in its topic, silent, as `🖥 <text>`. A message you sent from Telegram does not come back, a long pasted one included.
+- Telegram: when a turn ends while background agents still run, the reply arrives at once and the status line says Done. The next prompt gets a new status line.
+- Telegram: code in a rich reply does not copy with a tap, so its code blocks and its lines that are only inline code follow in a silent classic message. A tap there copies the whole command.
+
 ## 0.1.24
 
 - Changes: a changed image shows the old and the new picture side by side, each with its size in pixels and in bytes, not "Loading…" for ever. An added image shows the new picture, a deleted one the old picture. The diff of a commit in Log does the same.

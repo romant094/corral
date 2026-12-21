@@ -106,6 +106,44 @@ export function splitParts(md, limit) {
   return parts;
 }
 
+// Code in a rich message does not copy with a tap; in a classic message <code> does. The code
+// to copy goes after the rich reply in a classic message of its own: each code block, and each
+// line that is only inline code (a command to run, say). A one-line snippet is <code>; more is a
+// <pre> marked "text": a client that colours the code (a bash block, or one it guesses) drops words
+// such as "cd" from what it copies.
+export function copyables(md) {
+  const out = [];
+  let fence = null, lang = "", code = [];
+  for (const line of String(md ?? "").split("\n")) {
+    const f = /^\s*(```+|~~~+)/.exec(line);
+    if (fence) {
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length) { out.push({ text: code.join("\n"), lang }); fence = null; }
+      else code.push(line);
+      continue;
+    }
+    if (f) { fence = f[1]; lang = /^[\w+-]+/.exec(line.trim().slice(f[1].length).trim())?.[0] ?? ""; code = []; continue; }
+    const solo = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(`+)(?!`)(.*?[^`])\1\s*$/.exec(line);
+    if (solo) out.push({ text: solo[2], lang: "" });
+  }
+  if (fence) out.push({ text: code.join("\n"), lang });
+  return out.map(c => ({ ...c, text: c.text.replace(/^\n+|\s+$/g, "") })).filter(c => c.text);
+}
+
+// The classic messages that carry `copyables`, each under `limit` characters.
+export function copyMessages(snippets, limit = HTML_PART_CHARS) {
+  const msgs = [];
+  let cur = "";
+  for (const { text, lang } of snippets) {
+    const html = text.includes("\n")
+      ? `<pre><code class="language-text">${esc(text)}</code></pre>` : `<code>${esc(text)}</code>`;
+    if (html.length > limit) continue;
+    if (cur && cur.length + html.length + 2 > limit) { msgs.push(cur); cur = ""; }
+    cur = cur ? `${cur}\n\n${html}` : html;
+  }
+  if (cur) msgs.push(cur);
+  return msgs;
+}
+
 // The "Markdown" format: a classic message, Claude's Markdown made into the HTML Telegram's
 // parse_mode takes (b, i, s, code, pre, a, blockquote). Headings are bold lines, list items
 // start with •, tables and code go as <pre>. A classic message holds 4096 characters.

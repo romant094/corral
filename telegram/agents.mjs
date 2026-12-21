@@ -2,7 +2,7 @@
 // its status as the topic icon, the last reply on done, the screen and option
 // buttons when it waits, and the close/delete path when it ends.
 import { escapeHtml, splitText } from "./telegram.mjs";
-import { richParts, splitParts, markdownToHtml, HTML_PART_CHARS } from "./format.mjs";
+import { richParts, splitParts, markdownToHtml, HTML_PART_CHARS, copyables, copyMessages } from "./format.mjs";
 import { tailScreen, parseChoices } from "./dialog.mjs";
 import { makeRegistry } from "./config.mjs";
 import { makeStatus } from "./status.mjs";
@@ -101,6 +101,8 @@ export function makeSync({
   const questions = new Map(); // address → { qid, message_id, labels, pending } of the latest question
   const ending = new Map();    // address → "close" | "delete", set by /close
   const moved = new Set();     // addresses whose session went on in another terminal, with its topic
+  const early = new Set();     // addresses whose reply went while the status stayed working (background agents)
+  const typedHere = new Map(); // address → [{ key, at }] prompts the bridge typed, which the topic has already
   let qids = 0;
 
   const send = (topicId, text, extra = {}) =>
@@ -109,9 +111,60 @@ export function makeSync({
   // The status line of each turn (status.mjs), read from the transcript by `activity`. Without
   // a reader there is none. It goes without sound: the reply and the questions are what notify.
   const status = activity ? makeStatus({
-    api, chat_id, log, now, tickMs: statusTickMs, settleMs, read: activity,
+    api, chat_id, log, now, tickMs: statusTickMs, settleMs,
+    read: async (agent, track) => { const turn = await activity(agent, track); await mirror(agent, turn); return turn; },
     post: (agent, text) => inTopic(agent, (id) => send(id, text, { disable_notification: true })),
+    onEnd: (agent) => postEarly(agent),
   }) : { begin() {}, leave() {}, async finish() {}, drop() {} };
+
+  // ---------------------------------------------------------------- prompts typed at the desk
+
+  // The topic shows the whole talk: a prompt typed in the terminal goes there too, without sound.
+  // A prompt the bridge typed for a Telegram message is in the topic already: fromTelegram notes it.
+  const SAID_WAIT_MS = 120000;
+  const keyOf = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
+  // Claude shows a pasted image path as [Image #1]: without paths and images, the words still match.
+  const looseKeyOf = (text) => keyOf(String(text ?? "").replace(/\[Image #\d+\]/g, " ").replace(/(^|\s)\/\S+/g, " "));
+
+  function fromTelegram(address, text) {
+    // A slash command is no prompt in the transcript.
+    if (String(text ?? "").trim().startsWith("/")) return;
+    const list = (typedHere.get(address) ?? []).filter(e => now() - e.at < SAID_WAIT_MS);
+    list.push({ key: keyOf(text), loose: looseKeyOf(text), at: now() });
+    typedHere.set(address, list);
+  }
+
+  function wasFromTelegram(address, text) {
+    const list = (typedHere.get(address) ?? []).filter(e => now() - e.at < SAID_WAIT_MS);
+    typedHere.set(address, list);
+    let i = list.findIndex(e => e.key === keyOf(text));
+    if (i < 0) i = list.findIndex(e => e.loose === looseKeyOf(text));
+    if (i < 0) return false;
+    list.splice(i, 1);
+    return true;
+  }
+
+  // `said_at` keeps the place in the topic's entry: a restart does not post a prompt twice. A topic
+  // that has no place yet starts a minute back, so the prompt that woke the agent is not lost.
+  async function mirror(agent, turn) {
+    const said = turn?.said ?? [];
+    const known = state.agents[agent.address];
+    if (!said.length || !known) return;
+    if (!known.said_at) { known.said_at = new Date(now() - 60000).toISOString(); save(); }
+    for (const p of said) {
+      if (!(p.at > known.said_at)) continue;
+      known.said_at = p.at;
+      save();
+      if (wasFromTelegram(agent.address, p.text)) continue;
+      try {
+        await inTopic(agent, async (id) => {
+          for (const c of splitText(p.text, 3900)) await send(id, `🖥 ${escapeHtml(c)}`, { disable_notification: true });
+        });
+      } catch (err) {
+        log(`prompt ${agent.address}: ${err.message}`);
+      }
+    }
+  }
 
   // The card's title: the terminal title Claude sets, else the session name the statusline saw.
   async function nameOf(agent) {
@@ -359,6 +412,23 @@ export function makeSync({
     const reply = await freshReply(agent);
     // Done for a moment mid-turn has no reply and leaves the line to settle; a real end sums it up first.
     if (reply || herd.get(agent.address)?.state === "done") await status.finish(agent.address, "done");
+    // The background agents finished with no turn after the last reply: that reply went already.
+    const sentEarly = early.delete(agent.address);
+    if (!reply && sentEarly) return;
+    await sendReply(agent, reply);
+  }
+
+  // A turn that ended while the status stays working (background agents still run): Claude's
+  // status says done only once they finish, so the transcript's end of the turn posts the reply.
+  async function postEarly(agent) {
+    const reply = await freshReply(agent);
+    if (!reply) return;
+    early.add(agent.address);
+    await sendReply(agent, reply, false);
+  }
+
+  // `screen`: with no reply, a done agent's screen goes instead.
+  async function sendReply(agent, reply, screen = true) {
     // The formatter's options are read per reply: a change in Corral's settings needs no restart.
     const format = await formatting();
     // "Markdown": a classic message with Telegram's own formatting; HTML it refuses goes as plain text.
@@ -384,11 +454,15 @@ export function makeSync({
             for (const c of splitText(part)) await send(id, escapeHtml(c) || "(empty)");
           }
         }
+        // Code in a rich message does not copy with a tap: the code to copy follows, classic and without sound.
+        for (const html of copyMessages(copyables(reply))) {
+          await send(id, html, { disable_notification: true }).catch(err => log(`code to copy ${agent.address}: ${err.message}`));
+        }
       });
       return;
     }
     // Done for a moment mid-turn (a dialog closing, say): the turn goes on and its reply comes with the next done.
-    if (herd.get(agent.address)?.state !== "done") return;
+    if (!screen || herd.get(agent.address)?.state !== "done") return;
     const chunks = splitText(tailScreen(await hc.read(agent.address), 20)).map(c => `<pre>${escapeHtml(c)}</pre>`);
     await inTopic(agent, async (id) => { for (const c of chunks) await send(id, c || "(empty)"); });
   }
@@ -572,5 +646,5 @@ export function makeSync({
 
   const addressOf = (topicId) => Object.keys(state.agents).find(a => state.agents[a].topic_id === topicId) ?? null;
 
-  return { handle, sweep, starting, endAgent, addressOf, questions, send, ending, nameOf, handOver };
+  return { handle, sweep, starting, endAgent, addressOf, questions, send, ending, nameOf, handOver, fromTelegram };
 }

@@ -127,11 +127,14 @@ const OURS = new Set(COMMANDS.map(c => c.command));
 export const STALE_SECONDS = 120;
 
 export function makeCommands({
-  api, hc, settings, state, save, herd, sync, buttons, dashboard, inbox, log, registry = makeRegistry(),
+  api, hc: hc0, settings, state, save, herd, sync, buttons, dashboard, inbox, log, registry = makeRegistry(),
   bot = null, nowSec = () => Date.now() / 1000, session = async () => null, noticeMs = 5000,
   projects = async () => [], transcribe = makeTranscriber(), sessionsDir = SESSIONS_DIR, now = () => Date.now(),
   liveSessions = () => liveSessionIds(LIVE_DIR),
 }) {
+  // Every prompt typed here comes from Telegram: the agent's topic must not show it twice.
+  // The rest of hc is hc0's own, read at each call.
+  const hc = Object.create(hc0, { send: { value: async (t, text) => { sync?.fromTelegram?.(t, text); return hc0.send(t, text); } } });
   const chat_id = settings.chat_id;
   const owners = new Set(settings.owner_ids);
   const closeAsks = new Map(); // address → number of the latest /close question

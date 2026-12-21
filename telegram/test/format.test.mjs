@@ -75,3 +75,12 @@ test("richParts: a reply over the limit is cut at paragraphs, and a cut code blo
   for (const p of parts) assert.equal((p.match(/```/g) ?? []).length % 2, 0);
 });
 
+
+test("copyables: code blocks and lines that are only inline code; inline code in a sentence is not", async () => {
+  const { copyables, copyMessages } = await import("../format.mjs");
+  const md = "Text `a` here.\n\n`! cd /p && ./install.sh`\n\n1. `git status`\n\n```bash\nls -la\n```\n\n~~~\nx < y\n~~~";
+  assert.deepEqual(copyables(md).map(c => [c.text, c.lang]), [["! cd /p && ./install.sh", ""], ["git status", ""], ["ls -la", "bash"], ["x < y", ""]]);
+  assert.deepEqual(copyMessages([{ text: "a & b", lang: "" }, { text: "1\n2", lang: "" }, { text: "cd /p\nls", lang: "bash" }]),
+    ['<code>a &amp; b</code>\n\n<pre><code class="language-text">1\n2</code></pre>\n\n<pre><code class="language-text">cd /p\nls</code></pre>']);
+  assert.deepEqual(copyables("No code at all."), []);
+});

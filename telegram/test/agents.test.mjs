@@ -435,3 +435,22 @@ test("the topic is told when the context fills past 50, 75 and 90 %, each once; 
   assert.equal(notes().length, 4);
   assert.match(notes().at(-1).text, /^🧠 Context is 52% full/);
 });
+
+test("after a rich reply, its code to copy goes as a classic message without sound", async () => {
+  const s = setup({ reply: "Run this:\n\n`! ./install.sh`\n\nor see `x` inline.\n\n```\nnpm test\nnpm run lint\n```" });
+  await s.feed({ terminals: [term("t1")] });
+  await s.feed(status("t1", "working"));
+  await s.feed(status("t1", "done"));
+  await tick();
+  const copies = s.api.of("sendMessage").filter(c => /^<(code|pre)/.test(c.params.text) && c.params.disable_notification);
+  assert.deepEqual(copies.map(c => c.params.text), ['<code>! ./install.sh</code>\n\n<pre><code class="language-text">npm test\nnpm run lint</code></pre>']);
+});
+
+test("a rich reply with no code sends nothing to copy", async () => {
+  const s = setup({ reply: "All tests pass." });
+  await s.feed({ terminals: [term("t1")] });
+  await s.feed(status("t1", "working"));
+  await s.feed(status("t1", "done"));
+  await tick();
+  assert.equal(s.api.of("sendMessage").filter(c => /^<(code|pre)/.test(c.params.text) && c.params.disable_notification).length, 0);
+});
