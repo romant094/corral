@@ -2,6 +2,7 @@
 // the agent's machine with `hc put`, and named in a prompt.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { quotePlain, richMessagePlain } from "./rich.mjs";
 
 export const MAX_BYTES = 20 * 1024 * 1024; // Bot API getFile limit
 
@@ -58,14 +59,16 @@ export function repliedTo(msg) {
 }
 
 // The line the agent gets before such a message: whose message it answers, its
-// text (or the quoted part), and its file when it had one (`filePath`, delivered by the caller).
+// text (or the quoted part, whole: Telegram limits a quote itself), and its file when it had one (`filePath`, delivered by the caller).
 export function replyContext(msg, filePath = null) {
   const r = repliedTo(msg);
   if (!r) return null;
   const name = [r.from?.first_name, r.from?.last_name].filter(Boolean).join(" ") || "someone";
   const who = r.from?.is_bot ? "your earlier message" : `${name}'s message`;
-  let text = String(msg.quote?.text ?? r.text ?? r.caption ?? "").replace(/\s+/g, " ").trim();
-  if (text.length > 300) text = `${text.slice(0, 300)}…`;
+  const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+  const quoted = oneLine(quotePlain(msg.quote));
+  let text = quoted || oneLine(r.text ?? r.caption ?? richMessagePlain(r.rich_message));
+  if (!quoted && text.length > 300) text = `${text.slice(0, 300)}…`;
   const parts = [text && `"${text}"`, filePath && `(with file ${filePath})`].filter(Boolean);
-  return `[In reply to ${who}${parts.length ? `: ${parts.join(" ")}` : ""}]`;
+  return `[In reply to ${quoted ? "this part of " : ""}${who}${parts.length ? `: ${parts.join(" ")}` : ""}]`;
 }

@@ -212,7 +212,7 @@ async function run() {
   const formatting = () => loadSettings(P.settings, { partial: true }).catch(() => settings);
   // The status line of a turn reads the agent's transcript: its tool calls since the prompt.
   const activity = (agent, track) => readTurn(track, agent.pid, agent.cwd);
-  const sync = makeSync({ api, hc, settings, state, save, log, buttons, herd, icons, registry, lastReply, session, formatting, activity });
+  const sync = makeSync({ api, hc, settings, state, save, log, buttons, herd, icons, registry, lastReply, session, formatting, activity, outboxDeny: [P.dir] });
   const commands = makeCommands({
     api, hc, settings, state, save, herd, sync, buttons, dashboard, inbox: P.inbox, log, registry, bot: me.username, session,
     projects: () => loadProjects(P.projects),

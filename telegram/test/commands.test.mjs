@@ -60,7 +60,27 @@ test("a reply says which message it answers; the topic's first message does not 
   await s.commands.handle(s.msg("just this", { more: { reply_to_message: { message_id: s.topic, forum_topic_created: { name: "x" } } } }));
   assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", "just this"]);
   await s.commands.handle(s.msg("this part", { more: { reply_to_message: answered, quote: { text: "1. Buttons" } } }));
-  assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", '[In reply to your earlier message: "1. Buttons"]\nthis part']);
+  assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", '[In reply to this part of your earlier message: "1. Buttons"]\nthis part']);
+});
+
+test("a reply to a rich message carries the quoted part, or the message's text", async () => {
+  const s = await setup();
+  const rich = { message_id: 6, from: { id: 99, is_bot: true }, rich_message: { blocks: [
+    { type: "heading", size: 2, text: "Post" },
+    { type: "paragraph", text: ["I asked ", { type: "bold", text: "twice" }, "."] },
+    { type: "list", items: [{ label: "1.", blocks: [{ type: "paragraph", text: "Buttons" }] }] },
+    { type: "details", summary: "More", blocks: [{ type: "table", cells: [[{ text: "a" }, { text: "b" }]] }] },
+  ] } };
+  // Telegram leaves `text` empty for a quote from a rich message.
+  const quote = { text: "", position: 5, is_manual: true, rich_texts: [["I asked ", { type: "bold", text: "twice" }], "Buttons"] };
+  await s.commands.handle(s.msg("drop this", { more: { reply_to_message: rich, quote } }));
+  assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", '[In reply to this part of your earlier message: "I asked twice Buttons"]\ndrop this']);
+  await s.commands.handle(s.msg("all of it", { more: { reply_to_message: rich } }));
+  assert.deepEqual(s.hc.calls.at(-1), ["send", "t1", '[In reply to your earlier message: "Post I asked twice. 1. Buttons More a | b"]\nall of it']);
+  // A quoted part goes whole; only a whole message is cut.
+  const long = "x".repeat(900);
+  await s.commands.handle(s.msg("long", { more: { reply_to_message: rich, quote: { text: "", rich_texts: [long] } } }));
+  assert.ok(s.hc.calls.at(-1)[2].includes(`"${long}"`));
 });
 
 test("messages from other users or chats change nothing", async () => {
@@ -536,4 +556,36 @@ test("/resume lists only the sessions no Claude Code runs; a running one by id i
   await s.commands.handle(s.msg(`/resume ${SID2}`, { thread: null }));
   assert.equal(s.api.of("sendMessage").at(-1).params.text, "This session runs already in a terminal on this Mac.");
   assert.equal(s.hc.calls.filter(c => c[0] === "startClaude").length, 0);
+});
+
+const dialog = (cmd) => `${"\u2500".repeat(60)}\n \u2502 ${cmd}\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n`;
+
+test("a press answers its own dialog only, and the next dialog comes with new buttons", async () => {
+  const s = await setup({ terminals: [term("t1", "working")] });
+  let screen = dialog("ls one");
+  s.hc.read = async () => screen;
+  for (const c of s.herd.apply({ method: "event", params: { type: "status", terminal: "t1", data: { status: { app: "claude-code", state: "blocked" } } } })) await s.sync.handle(c);
+  await tick();
+  const asked = () => s.api.of("sendMessage").filter(c => /Waiting for you/.test(c.params.text));
+  const yes = (i) => asked()[i].params.reply_markup.inline_keyboard[0][0].callback_data;
+  const keys = () => s.hc.calls.filter(c => c[0] === "keys");
+  // Another command with the same options took its place: Yes was not said to that one.
+  screen = dialog("rm two");
+  await s.press(yes(0));
+  assert.equal(keys().length, 0);
+  assert.equal(s.api.of("answerCallbackQuery").at(-1).params.text, "The dialog has changed.");
+  await tick();
+  assert.match(asked().at(-1).params.text, /rm two/);
+  const n = asked().length;
+  s.hc.keys = async (...a) => { s.hc.calls.push(["keys", ...a]); screen = dialog("cat three"); };
+  await s.press(yes(n - 1));
+  await tick();
+  assert.equal(keys().length, 1);
+  assert.equal(asked().length, n + 1);
+  assert.match(asked().at(-1).params.text, /cat three/);
+  // Typed answers go on to the next one too.
+  s.hc.keys = async (...a) => { s.hc.calls.push(["keys", ...a]); screen = dialog("head four"); };
+  await s.commands.handle(s.msg("1"));
+  await tick();
+  assert.match(asked().at(-1).params.text, /head four/);
 });

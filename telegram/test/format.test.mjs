@@ -84,3 +84,12 @@ test("copyables: code blocks and lines that are only inline code; inline code in
     ['<code>a &amp; b</code>\n\n<pre><code class="language-text">1\n2</code></pre>\n\n<pre><code class="language-text">cd /p\nls</code></pre>']);
   assert.deepEqual(copyables("No code at all."), []);
 });
+
+test("copyables: a command inside a sentence is copied once; names, paths and expressions are not", async () => {
+  const { copyables } = await import("../format.mjs");
+  const texts = (md) => copyables(md).map(c => c.text);
+  assert.deepEqual(texts("**To turn on:** run `! ./install.sh`, then `git status --short` and `./run.sh`."),
+    ["! ./install.sh", "git status --short", "./run.sh"]);
+  assert.deepEqual(texts("Run `FOO=1 npm test`, then `npm test`.\n\n```\nnpm test\n```"), ["FOO=1 npm test", "npm test"]);
+  assert.deepEqual(texts("See `telegram/rich.mjs`, `quote.text`, `x < y`, `a = b`, `Settings > General`, `[In reply to x]`."), []);
+});

@@ -66,6 +66,10 @@ reads them after wake-up.
 18. In the root topic I send `/resume <session id>`, or `/resume` and press one
     of the recent sessions. Claude goes on with that session in its folder, and
     the session keeps its topic.
+21. The agent's reply names a file on this Mac by its absolute path (`/…` or
+    `~/…`). The file follows the reply in the topic, without sound: a picture
+    (`.png`, `.jpg`, `.jpeg`, `.webp`, up to 10 MB) as a photo, any other file
+    up to 50 MB as a document. Two or more of one kind go as an album.
 
 ## Tech Stack
 
@@ -74,7 +78,9 @@ reads them after wake-up.
 - Telegram Bot API over HTTPS, long polling (`getUpdates`). No webhook, no
   open port. The bot is a group admin with **Manage topics**, **Delete
   messages** and **Pin messages** (`deleteForumTopic` needs delete rights).
-  `getFile` downloads files up to 20 MB, the Bot API limit.
+  `getFile` downloads files up to 20 MB, the Bot API limit. Uploads go as
+  `multipart/form-data`: 10 MB for photos, 50 MB for other files, 2–10 items
+  per album (`sendMediaGroup`), documents grouped only with documents.
 - herdr-core through the `hc` CLI (`ls`, `events`, `run`, `send`, `keys`,
   `read`, `kill`, `put`) and `hc connect` (JSON-RPC) for `doc.get`.
 
@@ -138,6 +144,8 @@ telegram/
   telegram.mjs      Bot API calls: getUpdates, sendMessage, forum topics, commands
   herdr.mjs         hc calls: events stream, run, send, keys, read, kill, doc.get
   agents.mjs        agent ↔ topic sync, status icons, notification texts
+  rich.mjs          the plain text of a rich message or of a quote from it
+  outbox.mjs        files a reply names: find, filter, send as photos or documents
   status.mjs        the status line of a turn: post, edit, sum up
   transcript.mjs    the last reply and the current turn from the session transcript
   commands.mjs      /new /status /stop /close /clear /help and plain text routing
@@ -237,6 +245,9 @@ topics of `agents` and `ended`.
 - A status change reads the session id again: `/clear` or `/resume` inside
   Claude changes it.
 - On a status change the statusline's `context_window.used_percentage` is read.
+  Claude Code 2.1.336 and later gives it of the auto-compact window, not of
+  `context_window_size`. The note and `/status` then say `754k of ~800k before
+  auto-compact, 1000k in total`; the ~ window is worked out from the per cent.
   Past 50, 75 or 90 %, the topic gets `🧠 Context is N% full (used tokens). Send
   /compact…`, once per level (`ctx_level` in the mapping); only the 90 % one has
   sound. When the use drops below a level (`/compact`, `/clear`), the levels above
@@ -248,6 +259,25 @@ topics of `agents` and `ended`.
   Text longer than 3500 characters is split into several messages. A code block
   in a rich reply has Telegram's own copy button (checked 2026-12-14); in the
   classic format it goes as `<pre>`, which Telegram copies with one tap too.
+- Inline code in a rich reply does not copy with a tap. After the reply, one
+  silent classic message carries the code to copy: each code block, each line
+  that is only inline code, and each command inside a sentence (`! …`,
+  `./script`, or a program name with arguments). The same text goes once.
+- After the reply text: each absolute path in the reply (`/…` or `~/…`, after
+  a space, bracket, quote or backtick; end punctuation and `:12` line numbers
+  dropped) that is a regular, non-empty file on this Mac goes to the topic,
+  without sound, captioned with its name. Up to 10 files per reply. Pictures
+  (`.png`, `.jpg`, `.jpeg`, `.webp`) up to 10 MB go with `sendPhoto`; the rest
+  up to 50 MB with `sendDocument`; two or more of one kind with `sendMediaGroup`.
+  A photo Telegram refuses (400) goes again as a document; a refused album goes
+  file by file. Files over 50 MB are named in `📎 Not sent, over 50 MB: …`.
+  Never sent (checked on the path and on its real path, so a link does not
+  get around it): `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config`, `~/.kube`,
+  `~/.docker`, `~/Library/Keychains`, the bridge's own folder (settings,
+  state, inbox), and files named `.env*`, `.netrc`, `.npmrc`, `.pypirc`,
+  `id_*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`. A file goes once per agent
+  until its size or modified time changes (kept in memory: a restart may send
+  it again). A failed upload is logged; the reply stays.
 - On `blocked` (also when an agent is first seen blocked): wait 1.5 s, then
   post the last 25 screen lines as a code block with `Waiting for you`. This
   message notifies with sound. When the screen ends in a numbered dialog with
@@ -255,6 +285,11 @@ topics of `agents` and `ended`.
   button per option: `1 · Yes`. An arrow menu without numbers (a screen with
   `Enter to confirm`, the chosen line marked `❯`) gets buttons too; they move
   with `up`/`down` and press `enter`.
+- Claude goes from one dialog to the next without leaving `blocked` (parallel
+  permission prompts, the questions of one survey). While an agent is `blocked`,
+  its screen is read every 5 s, and 1.5 s after an answer from Telegram. A new
+  dialog is posted with its own buttons. Dialogs are told apart by what they ask,
+  not only by their options; a button never answers another dialog than its own.
 - `working` and `idle` post no message of their own: the status line below
   shows the turn.
 - On `finished` or `removed`: set the ended icon, post `Agent ended` with a
@@ -303,6 +338,7 @@ topics of `agents` and `ended`.
 | Input | Action |
 |---|---|
 | plain text, agent `blocked`, text is `y`, `n`, `1`…`9`, `enter`, `esc` | `hc keys <t> <key>` |
+| a reply to another message | the prompt starts with `[In reply to your earlier message: "…"]`, cut at 300 characters. With a quoted part: `[In reply to this part of your earlier message: "…"]`, the part whole. A quote from a rich message has an empty `quote.text`; its text is in `quote.rich_texts` (Bot API 10.4), and a rich message's own text is in `rich_message.blocks` |
 | plain text, otherwise | `hc send <t> <text>`; when `blocked`, refused with a hint to answer the dialog first |
 | `/stop` | `hc keys <t> esc`; reply `⏹ sent esc` |
 | `/claude` | buttons, without sound: **Compact** → `hc send <t> /compact`, answered `Sent /compact` (while `blocked`: refused, the dialog first); **Context & cost** → the `/status` card of this agent in the topic. The buttons stay for the next press. Commands that open a panel in the terminal (`/context`, `/cost`, `/model`) are not offered: they give Telegram no answer and leave the agent in the panel. The **Compact** button of a context note does the same as here. |
@@ -403,6 +439,7 @@ export async function call(token, method, params = {}) {
   line (steps from the transcript, edits, settle, 429, end texts), text routing
   (keys vs send vs refuse), dialog parsing into buttons, stale and expired
   buttons, close vs delete, `/clear`, file name cleaning and the inbox path,
+  paths in a reply, the deny list and the files sent to Telegram,
   owner and chat filtering, message splitting, reconcile after restart, state
   file read/write.
 - Manual end-to-end check on this Mac with a real bot and group, following
@@ -437,7 +474,9 @@ export async function call(token, method, params = {}) {
 - Multi-select dialogs (toggle and submit): single-choice buttons and text
   replies cover the pilot.
 - Audio files and videos to the agent (other than voice messages and video
-  notes), files from the agent to Telegram: not needed for the first pilot.
+  notes): not needed for the first pilot.
+- Paths with spaces in a reply, relative paths, and files on remote machines
+  are not sent to Telegram.
 - Automatic cleanup of the inbox folder: files stay until removed by hand.
 - `/git`, `/diff`, quota lines, quiet hours, sharing an agent: nice to have later.
 - Token in Keychain or other protection: the user's MVP decision.

@@ -17,6 +17,7 @@ export function fakeApi() {
   };
   return {
     calls, call, raw: call,
+    upload: async (method, params, files) => { calls.push({ method, params, files }); return { message_id: ++msg }; },
     download: async () => ({ bytes: new Uint8Array([1, 2, 3]), path: "photos/x.jpg" }),
     of: (m) => calls.filter(c => c.method === m),
   };

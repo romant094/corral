@@ -3,9 +3,10 @@
 // buttons when it waits, and the close/delete path when it ends.
 import { escapeHtml, splitText } from "./telegram.mjs";
 import { richParts, splitParts, markdownToHtml, HTML_PART_CHARS, copyables, copyMessages } from "./format.mjs";
-import { tailScreen, parseChoices } from "./dialog.mjs";
+import { tailScreen, parseChoices, dialogHead } from "./dialog.mjs";
 import { makeRegistry } from "./config.mjs";
 import { makeStatus } from "./status.mjs";
+import { filesIn, sendFiles } from "./outbox.mjs";
 
 export const EMOJI = { starting: "🎬", working: "⚡", blocked: "❓", done: "✅", idle: "☕", ended: "🏁" };
 
@@ -72,6 +73,25 @@ export function contextLevel(pct, levels = CONTEXT_LEVELS) {
 }
 const ktokens = (n) => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
 
+// Claude Code (2.1.336 and later) gives used_percentage of the auto-compact window, not of
+// context_window_size, and does not give that window: it is worked out from the per cent, to 10k.
+// Null when the per cent is of the whole window (auto-compact off, an older Claude Code).
+export function compactWindow(ctx) {
+  const { used_percentage: pct, total_input_tokens: used, context_window_size: size } = ctx ?? {};
+  if (!pct || !used || !size || Math.abs(used * 100 / size - pct) <= 1) return null;
+  return Math.round(used * 100 / pct / 10000) * 10000;
+}
+
+// The tokens behind the per cent, for the context note and /status; "" when Claude gives none.
+export function contextUsed(ctx) {
+  if (!ctx?.total_input_tokens) return "";
+  const used = ktokens(ctx.total_input_tokens);
+  const size = ctx.context_window_size ? ktokens(ctx.context_window_size) : null;
+  const compact = compactWindow(ctx);
+  if (compact) return `${used} of ~${ktokens(compact)} before auto-compact, ${size} in total`;
+  return size ? `${used} of ${size} tokens` : `${used} tokens`;
+}
+
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // What a dialog asks, to tell one dialog from the next while the agent waits.
@@ -90,19 +110,21 @@ export function resumedSession(argv) {
 
 export function makeSync({
   api, hc, settings, state, save, log, buttons, herd, icons = {}, registry = makeRegistry(),
-  lastReply, session = async () => null, formatting = async () => settings, throttleMs = 10000, blockedDelayMs = 1500, now = () => Date.now(),
+  lastReply, session = async () => null, formatting = async () => settings, throttleMs = 10000, blockedDelayMs = 1500, dialogCheckMs = 5000, now = () => Date.now(),
   replyTries = 6, replyRetryMs = 500, startCheckMs = 5000, startGiveUpMs = 300000, sessionTries = 4, sessionRetryMs = 500,
-  activity = null, statusTickMs = 5000, settleMs = 5000,
+  activity = null, statusTickMs = 5000, settleMs = 5000, outboxDeny = [], filesOf = filesIn,
 }) {
   const chat_id = settings.chat_id;
   const posted = new Map();    // address → the last reply posted, to tell a new one
   const renames = new Map();   // address → { timer, at }
   const creating = new Map();  // address → Promise of the new topic
+  const watches = new Map(); // address → timer of the look at a blocked agent's screen
   const questions = new Map(); // address → { qid, message_id, labels, pending } of the latest question
   const ending = new Map();    // address → "close" | "delete", set by /close
   const moved = new Set();     // addresses whose session went on in another terminal, with its topic
   const early = new Set();     // addresses whose reply went while the status stayed working (background agents)
   const typedHere = new Map(); // address → [{ key, at }] prompts the bridge typed, which the topic has already
+  const sentFiles = new Map(); // address → Set of files sent (path, mtime, size): an unchanged file goes once
   let qids = 0;
 
   const send = (topicId, text, extra = {}) =>
@@ -235,10 +257,9 @@ export function makeSync({
     known.ctx_level = level;
     save();
     if (level < told) return; // /compact or /clear: quiet, and the levels above can be told again
-    const size = ctx.context_window_size ? ` of ${ktokens(ctx.context_window_size)}` : "";
-    const used = ctx.total_input_tokens ? ` (${ktokens(ctx.total_input_tokens)}${size} tokens)` : "";
+    const used = contextUsed(ctx);
     const hint = level >= CONTEXT_LEVELS.at(-1) ? "Send /compact now, or start a new session." : "Send /compact to make room.";
-    await send(known.topic_id, `🧠 Context is ${Math.round(pct)}% full${used}. ${hint}`, {
+    await send(known.topic_id, `🧠 Context is ${Math.round(pct)}% full${used && ` (${used})`}. ${hint}`, {
       disable_notification: level < CONTEXT_LEVELS.at(-1),
       reply_markup: { inline_keyboard: [[{ text: "🗜 Compact", callback_data: buttons.register({ type: "cc", address, text: "/compact" }) }]] },
     })
@@ -427,8 +448,30 @@ export function makeSync({
     await sendReply(agent, reply, false);
   }
 
-  // `screen`: with no reply, a done agent's screen goes instead.
+  // `screen`: with no reply, a done agent's screen goes instead. The files the reply names follow it.
   async function sendReply(agent, reply, screen = true) {
+    await sendText(agent, reply, screen);
+    if (reply) await attach(agent, reply);
+  }
+
+  // Each file on this machine whose absolute path the reply names: pictures as photos, the rest as documents.
+  // A file that fails is told in the log; the reply has gone already.
+  async function attach(agent, reply) {
+    if (!sentFiles.has(agent.address)) sentFiles.set(agent.address, new Set());
+    try {
+      const { files, big } = await filesOf(reply, { seen: sentFiles.get(agent.address), deny: outboxDeny });
+      if (!files.length && !big.length) return;
+      await inTopic(agent, async (id) => {
+        if (files.length) await sendFiles({ upload: api.upload, chat_id, topicId: id, files, log });
+        if (big.length) await send(id, `📎 Not sent, over 50 MB: ${big.map(escapeHtml).join(", ")}`, { disable_notification: true });
+      });
+      log(`${agent.address}: ${files.length} file(s) sent`);
+    } catch (err) {
+      log(`files ${agent.address}: ${err.message}`);
+    }
+  }
+
+  async function sendText(agent, reply, screen) {
     // The formatter's options are read per reply: a change in Corral's settings needs no restart.
     const format = await formatting();
     // "Markdown": a classic message with Telegram's own formatting; HTML it refuses goes as plain text.
@@ -482,20 +525,48 @@ export function makeSync({
     // The line above the question says the turn waits; the turn after the answer gets a new line below it.
     await status.finish(agent.address, "blocked");
     const msg = await inTopic(agent, (id) => send(id, body, reply_markup ? { reply_markup } : {}));
-    questions.set(agent.address, { qid, message_id: msg.message_id, labels: dialogKey(options), pending });
+    questions.set(agent.address, { qid, message_id: msg.message_id, labels: dialogKey(options), head: dialogHead(screen), pending });
   }
 
   // The dialog needs a moment to draw. The wait is a timer, not part of the
   // event queue, so one blocked agent does not hold up the others.
-  function scheduleBlocked(agent) {
-    setTimeout(async () => {
+  // Claude goes from one dialog to the next (parallel permission prompts, a survey's questions)
+  // without leaving blocked, so no event tells: the screen is looked at until the status changes.
+  function scheduleBlocked(agent) { watchDialog(agent, blockedDelayMs, null, null); }
+
+  // `shown`: the head of the dialog posted last, null to post whatever is there.
+  // `seen`: the head at the look before; a new dialog is posted once two looks agree on it.
+  function watchDialog(agent, delay, shown, seen) {
+    const address = agent.address;
+    clearTimeout(watches.get(address));
+    const current = () => watches.get(address) === timer && herd.get(address)?.state === "blocked" && !moved.has(address);
+    const timer = setTimeout(async () => {
       try {
-        if (herd.get(agent.address)?.state !== "blocked") return;
-        await postQuestion(agent, await hc.read(agent.address));
+        if (!current()) return;
+        const screen = await hc.read(address);
+        if (!current()) return;
+        const head = dialogHead(screen);
+        if (shown === null || (head !== shown && head === seen && parseChoices(screen))) {
+          shown = head;
+          await postQuestion(agent, screen);
+        }
+        seen = head;
       } catch (err) {
-        log(`blocked ${agent.address}: ${err.message}`);
+        log(`blocked ${address}: ${err.message}`);
+      } finally {
+        if (current()) watchDialog(agent, dialogCheckMs, shown, seen);
+        else if (watches.get(address) === timer) watches.delete(address);
       }
-    }, blockedDelayMs);
+    }, delay);
+    // unref: a watch must not keep the process alive on its own.
+    if (shown !== null) timer.unref?.();
+    watches.set(address, timer);
+  }
+
+  // Keys went to a dialog from Telegram: what the agent asks next, if anything, is posted.
+  function answered(address) {
+    const agent = herd.get(address);
+    if (agent?.state === "blocked") scheduleBlocked(agent);
   }
 
   // /new: the topic comes at once, before Claude reports anything. Until it
@@ -646,5 +717,5 @@ export function makeSync({
 
   const addressOf = (topicId) => Object.keys(state.agents).find(a => state.agents[a].topic_id === topicId) ?? null;
 
-  return { handle, sweep, starting, endAgent, addressOf, questions, send, ending, nameOf, handOver, fromTelegram };
+  return { handle, sweep, starting, answered, endAgent, addressOf, questions, send, ending, nameOf, handOver, fromTelegram };
 }

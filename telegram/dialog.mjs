@@ -70,5 +70,17 @@ export function parseMenu(text) {
   return options;
 }
 
+// What the dialog on the screen asks: its text from the rule line above it down to its options.
+// Two permission prompts in a row have the same options, so the options alone do not tell them
+// apart. Left out: the lines above (a spinner turns there), "2 of 3", the ❯ mark and line wraps.
+export function dialogHead(text) {
+  const lines = String(text).split("\n");
+  let end = lines.length;
+  for (let i = lines.length - 1; i >= 0; i--) if (/^\s*(?:[❯›>]\s*)?1\.\s+\S/.test(lines[i])) { end = i; break; }
+  let start = Math.max(0, end - 12); // no rule near: the lines next to the options
+  for (let i = end - 1; i >= Math.max(0, end - 60); i--) if (/^\s*─{20,}\s*$/.test(lines[i])) { start = i; break; }
+  return lines.slice(start, end).join("\n").replace(/\b\d+ of \d+\b/g, "").replace(/[\s❯›\u2500-\u257f]+/g, "");
+}
+
 // Buttons for whatever the screen asks: a numbered dialog, else an arrow menu.
 export const parseChoices = (text) => parseDialog(text) ?? parseMenu(text);

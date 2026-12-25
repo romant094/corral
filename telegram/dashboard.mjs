@@ -1,7 +1,7 @@
 // /status and the pinned dashboard in the root topic: every live agent with its
 // status, how long it has been in it, and a link to its topic.
 import { escapeHtml, topicLink } from "./telegram.mjs";
-import { EMOJI, topicName } from "./agents.mjs";
+import { EMOJI, topicName, contextUsed } from "./agents.mjs";
 import { makeRegistry, orphans } from "./config.mjs";
 
 export function duration(ms) {
@@ -27,8 +27,6 @@ export function renderStatus(agents, state, chatId, now = Date.now()) {
   return `<b>Agents (${agents.length})</b>\n${rows.join("\n")}`;
 }
 
-const tokens = (n) => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n);
-
 // /status in an agent's topic: the Corral card of that agent.
 export async function renderAgent(agent, name, session, now = Date.now()) {
   const s = await session(agent.pid);
@@ -37,7 +35,7 @@ export async function renderAgent(agent, name, session, now = Date.now()) {
     const facts = [];
     if (s.model?.display_name) facts.push(escapeHtml(s.model.display_name));
     const ctx = s.context_window;
-    if (ctx?.used_percentage != null) facts.push(`context ${Math.round(ctx.used_percentage)}%${ctx.total_input_tokens ? ` (${tokens(ctx.total_input_tokens)})` : ""}`);
+    if (ctx?.used_percentage != null) facts.push(`context ${Math.round(ctx.used_percentage)}%${ctx.total_input_tokens ? ` (${contextUsed(ctx)})` : ""}`);
     if (s.cost?.total_cost_usd != null) facts.push(`$${Number(s.cost.total_cost_usd).toFixed(2)}`);
     if (facts.length) lines.push(facts.join(" · "));
   }

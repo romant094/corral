@@ -454,3 +454,79 @@ test("a rich reply with no code sends nothing to copy", async () => {
   await tick();
   assert.equal(s.api.of("sendMessage").filter(c => /^<(code|pre)/.test(c.params.text) && c.params.disable_notification).length, 0);
 });
+
+test("a reply that names a file sends the file after the reply, and a note for a file too big", async () => {
+  const { mkdtemp, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const dir = await mkdtemp(`${tmpdir()}/sync-files-`);
+  await writeFile(`${dir}/compare.png`, "png");
+  const seenArgs = [];
+  const filesOf = async (text, opts) => {
+    seenArgs.push(opts);
+    return { files: [{ path: `${dir}/compare.png`, name: "compare.png", size: 3 }], big: ["huge.zip"] };
+  };
+  const s = setup({ reply: `Screens: ${dir}/compare.png`, sync: { filesOf, outboxDeny: ["/state"] } });
+  await s.feed({ terminals: [term("t1")] });
+  await s.feed(status("t1", "working"));
+  await s.feed(status("t1", "done"));
+  await tick();
+  assert.deepEqual(seenArgs[0].deny, ["/state"]);
+  const order = s.api.calls.map(c => c.method).filter(m => ["sendRichMessage", "sendPhoto"].includes(m));
+  assert.deepEqual(order.slice(-2), ["sendRichMessage", "sendPhoto"]);
+  assert.equal(String(new TextDecoder().decode(s.api.of("sendPhoto")[0].files[0].bytes)), "png");
+  assert.ok(s.api.of("sendMessage").some(c => /over 50 MB: huge\.zip/.test(c.params.text)));
+});
+
+test("context use: the per cent is of the auto-compact window when it is not of the whole one", async () => {
+  const { compactWindow, contextUsed } = await import("../agents.mjs");
+  const ctx = (used_percentage, total_input_tokens, context_window_size = 1000000) => ({ used_percentage, total_input_tokens, context_window_size });
+  assert.equal(compactWindow(ctx(94, 754171)), 800000);
+  assert.equal(contextUsed(ctx(94, 754171)), "754k of ~800k before auto-compact, 1000k in total");
+  // Auto-compact off, or Claude Code before 2.1.336: the per cent is of the whole window.
+  assert.equal(compactWindow(ctx(75, 754171)), null);
+  assert.equal(contextUsed(ctx(75, 754171)), "754k of 1000k tokens");
+  assert.equal(contextUsed({ used_percentage: 55, total_input_tokens: 110000 }), "110k tokens");
+  assert.equal(contextUsed({ used_percentage: 55 }), "");
+  assert.equal(compactWindow(ctx(0, 0)), null);
+});
+
+test("/status names the auto-compact window its per cent is of", async () => {
+  const { renderAgent } = await import("../dashboard.mjs");
+  const agent = { address: "t1", state: "idle", since: 0, pid: 1, cwd: "/p" };
+  const text = (context_window) => renderAgent(agent, "x", async () => ({ context_window }), 0);
+  assert.match(await text({ used_percentage: 94, total_input_tokens: 754171, context_window_size: 1000000 }),
+    /context 94% \(754k of ~800k before auto-compact, 1000k in total\)/);
+});
+
+const RULE = "\u2500".repeat(60);
+const permission = (cmd, of = "1 of 1") => `\u273b Working\n${RULE}\n Bash command \u00b7 ${of}\n\n \u2502 ${cmd}\n\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n\n esc to cancel\n`;
+const until = async (ok) => { for (let i = 0; i < 100 && !ok(); i++) await tick(); assert.ok(ok()); };
+
+test("dialogHead: what a dialog asks, without the parts that change while it waits", async () => {
+  const { dialogHead } = await import("../dialog.mjs");
+  assert.equal(dialogHead(permission("ls", "1 of 2")), dialogHead(permission("ls", "2 of 3").replace("Working", "Thinking")));
+  assert.notEqual(dialogHead(permission("ls")), dialogHead(permission("rm x")));
+  // The chosen option moves and a wider terminal wraps elsewhere: still the same question.
+  assert.equal(dialogHead(permission("ls a b")), dialogHead(permission("ls a\n \u2502 b").replace("\u276f 1. Yes\n   2.", "  1. Yes\n \u276f 2.")));
+});
+
+test("the next dialog is posted while the agent stays blocked; the same one is not posted twice", async () => {
+  const s = setup({ sync: { dialogCheckMs: 2 } });
+  let screen = permission("ls one", "1 of 2");
+  s.hc.read = async () => screen;
+  const asked = () => s.api.of("sendMessage").filter(c => /Waiting for you/.test(c.params.text));
+  await s.feed({ terminals: [term("t1", "working")] });
+  await s.feed(status("t1", "blocked"));
+  await until(() => asked().length === 1);
+  for (let i = 0; i < 6; i++) await tick();
+  assert.equal(asked().length, 1);
+  // Answered at the desk: Claude shows the second one, and its status stays blocked.
+  screen = permission("sed two", "2 of 2");
+  await until(() => asked().length === 2);
+  assert.match(asked()[1].params.text, /sed two/);
+  assert.equal(s.sync.questions.get("t1").qid, s.buttons.get(asked()[1].params.reply_markup.inline_keyboard[0][0].callback_data).qid);
+  await s.feed(status("t1", "working"));
+  screen = permission("three");
+  for (let i = 0; i < 6; i++) await tick();
+  assert.equal(asked().length, 2);
+});

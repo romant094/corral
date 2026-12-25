@@ -64,3 +64,15 @@ test("escapeHtml and topicLink", () => {
   assert.equal(escapeHtml("<a & b>"), "&lt;a &amp; b&gt;");
   assert.equal(topicLink(-1001234567890, 42), "https://t.me/c/1234567890/42");
 });
+
+test("upload posts multipart form data with JSON for non-string parameters", async () => {
+  let init;
+  const api = makeApi(TOKEN, { fetchImpl: async (url, i) => { init = i; return reply({ ok: true, result: { message_id: 1 } }); } });
+  await api.upload("sendMediaGroup", { chat_id: -1, media: [{ type: "photo", media: "attach://f0" }] },
+    [{ field: "f0", name: "a.png", bytes: new Uint8Array([1, 2]) }]);
+  assert.ok(init.body instanceof FormData);
+  assert.equal(init.headers, undefined);
+  assert.equal(init.body.get("chat_id"), "-1");
+  assert.deepEqual(JSON.parse(init.body.get("media")), [{ type: "photo", media: "attach://f0" }]);
+  assert.equal(init.body.get("f0").name, "a.png");
+});

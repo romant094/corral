@@ -14,15 +14,24 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // One call, no retry. `fetchImpl` is injected so tests never touch the network.
 export function makeApi(token, { fetchImpl = fetch, base = "https://api.telegram.org" } = {}) {
-  async function raw(method, params = {}) {
+  // `files`: [{ field, name, bytes }] makes the call multipart/form-data, for uploads;
+  // then each parameter that is not a string goes as JSON in its own field.
+  async function raw(method, params = {}, files = null) {
     let res;
+    let init = { headers: { "content-type": "application/json" }, body: JSON.stringify(params) };
+    if (files) {
+      const form = new FormData();
+      for (const [k, v] of Object.entries(params)) if (v != null) form.append(k, typeof v === "string" ? v : JSON.stringify(v));
+      for (const f of files) form.append(f.field, new Blob([f.bytes]), f.name);
+      init = { body: form };
+    }
     try {
       res = await fetchImpl(`${base}/bot${token}/${method}`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(params),
-        // A hung request must not stall a loop; long polling waits its own timeout plus a margin.
-        signal: AbortSignal.timeout(((params.timeout ?? 0) + 30) * 1000),
+        ...init,
+        // A hung request must not stall a loop; long polling waits its own timeout plus a margin,
+        // and an upload of up to 50 MB gets two minutes more.
+        signal: AbortSignal.timeout(((params.timeout ?? 0) + (files ? 150 : 30)) * 1000),
       });
     } catch (err) {
       throw new TelegramError(method, null, err?.cause?.code ?? err?.name ?? "fetch failed");
@@ -39,11 +48,11 @@ export function makeApi(token, { fetchImpl = fetch, base = "https://api.telegram
 
   // Retries what can pass on a second try: 429 after its retry_after, network
   // errors and 5xx with backoff. Other 4xx are the caller's problem.
-  async function call(method, params, { tries = 5 } = {}) {
+  async function call(method, params, { tries = 5, files = null } = {}) {
     let wait = 1000;
     for (let i = 1; ; i++) {
       try {
-        return await raw(method, params);
+        return await raw(method, params, files);
       } catch (err) {
         const retryable = err.code === 429 || err.code === null || err.code >= 500;
         if (!retryable || i >= tries) throw err;
@@ -68,7 +77,10 @@ export function makeApi(token, { fetchImpl = fetch, base = "https://api.telegram
     return { bytes, path: file.file_path };
   }
 
-  return { raw, call, download };
+  // A file upload, with the retries of `call`.
+  const upload = (method, params, files) => call(method, params, { files });
+
+  return { raw, call, download, upload };
 }
 
 // Telegram counts message length in UTF-16 units, as JS strings do. Splits on

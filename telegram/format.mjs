@@ -108,9 +108,13 @@ export function splitParts(md, limit) {
 
 // Code in a rich message does not copy with a tap; in a classic message <code> does. The code
 // to copy goes after the rich reply in a classic message of its own: each code block, and each
-// line that is only inline code (a command to run, say). A one-line snippet is <code>; more is a
+// line that is only inline code, and each command inside a sentence. A one-line snippet is <code>; more is a
 // <pre> marked "text": a client that colours the code (a bash block, or one it guesses) drops words
 // such as "cd" from what it copies.
+// Inline code in a sentence that reads as a command: "! …" (Claude Code's shell line), "./script",
+// or a lower-case program name with arguments, after any VAR=value. A name, a path or "x < y" is not.
+const COMMAND = /^(?:!\s*\S|\.{1,2}\/\S|(?:[A-Z_][A-Z0-9_]*=\S*\s+)*[a-z][\w.-]*\s+[^\s=<>|&+*?:])/;
+
 export function copyables(md) {
   const out = [];
   let fence = null, lang = "", code = [];
@@ -123,10 +127,15 @@ export function copyables(md) {
     }
     if (f) { fence = f[1]; lang = /^[\w+-]+/.exec(line.trim().slice(f[1].length).trim())?.[0] ?? ""; code = []; continue; }
     const solo = /^\s*(?:[-*+]\s+|\d+[.)]\s+)?(`+)(?!`)(.*?[^`])\1\s*$/.exec(line);
-    if (solo) out.push({ text: solo[2], lang: "" });
+    if (solo) { out.push({ text: solo[2], lang: "" }); continue; }
+    for (const [, , code] of line.matchAll(/(`+)(?!`)(.*?[^`])\1(?!`)/g)) {
+      if (COMMAND.test(code.trim())) out.push({ text: code.trim(), lang: "" });
+    }
   }
   if (fence) out.push({ text: code.join("\n"), lang });
-  return out.map(c => ({ ...c, text: c.text.replace(/^\n+|\s+$/g, "") })).filter(c => c.text);
+  const seen = new Set(); // a command named twice is copied from one place
+  return out.map(c => ({ ...c, text: c.text.replace(/^\n+|\s+$/g, "") }))
+    .filter(c => c.text && !seen.has(c.text) && seen.add(c.text));
 }
 
 // The classic messages that carry `copyables`, each under `limit` characters.

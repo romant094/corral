@@ -2,7 +2,7 @@
 import { escapeHtml, topicLink } from "./telegram.mjs";
 import { rememberChat, rememberMessage, makeRegistry, orphans } from "./config.mjs";
 import { renderStatus, renderAgent, clearable } from "./dashboard.mjs";
-import { parseChoices } from "./dialog.mjs";
+import { parseChoices, dialogHead } from "./dialog.mjs";
 import { dialogKey } from "./agents.mjs";
 import { projectOf } from "./herdr.mjs";
 import { handleFile, deliverFile, fileOf, repliedTo, replyContext, MAX_BYTES } from "./files.mjs";
@@ -398,7 +398,7 @@ export function makeCommands({
       if (!text) return;
       const route = routeText(agent.state, text);
       if (route.refuse) return reply(msg, route.refuse);
-      if (route.keys) await hc.keys(agent.address, ...route.keys);
+      if (route.keys) { await hc.keys(agent.address, ...route.keys); sync.answered(agent.address); }
       else await hc.send(agent.address, quote ? `${quote}\n${route.send}` : route.send);
       return seen(msg);
     } catch (err) {
@@ -460,7 +460,10 @@ export function makeCommands({
         // Claude can go from one dialog to the next without leaving blocked:
         // the key goes only to the dialog the button was made for.
         try {
-          if (dialogKey(parseChoices(await hc.read(entry.address))) !== open.labels) {
+          // Two permission prompts have the same options: what they ask is compared too.
+          const screen = await hc.read(entry.address);
+          if (dialogKey(parseChoices(screen)) !== open.labels || dialogHead(screen) !== open.head) {
+            sync.answered(entry.address);
             return answer(q, "The dialog has changed.");
           }
           await hc.keys(entry.address, ...entry.keys);
@@ -469,6 +472,7 @@ export function makeCommands({
           return answer(q, `Not delivered: ${err.message}`.slice(0, 190));
         }
         sync.questions.delete(entry.address);
+        sync.answered(entry.address);
         await answer(q);
         return api.call("editMessageReplyMarkup", {
           chat_id, message_id: q.message.message_id,

@@ -6,7 +6,11 @@ Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHu
 
 - Telegram: a prompt you type in the agent's terminal shows in its topic, silent, as `🖥 <text>`. A message you sent from Telegram does not come back, a long pasted one included.
 - Telegram: when a turn ends while background agents still run, the reply arrives at once and the status line says Done. The next prompt gets a new status line.
-- Telegram: code in a rich reply does not copy with a tap, so its code blocks and its lines that are only inline code follow in a silent classic message. A tap there copies the whole command.
+- Telegram: code in a rich reply does not copy with a tap, so its code blocks and its lines that are only inline code follow in a silent classic message. A tap there copies the whole command. Commands inside a sentence are there too.
+- Telegram: a file that the agent's reply names by its absolute path follows the reply in the topic, without sound: a picture as a photo, another file up to 50 MB as a document. Keys, `.env` files and secret folders are never sent.
+- Telegram: when you quote a part of a message, the agent gets that part. A reply to a formatted message now carries its text too.
+- Telegram: when the agent asks the next thing right after an answer (several permission prompts, a survey), that question arrives with its own buttons. A button never answers another question than its own.
+- Telegram: the context line and `/status` name the window the per cent is of: `754k of ~800k before auto-compact, 1000k in total`.
 
 ## 0.1.24
 
