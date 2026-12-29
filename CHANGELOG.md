@@ -2,6 +2,11 @@
 
 Each release has a `## x.y.z` section; `scripts/release.sh` uses it as the GitHub release notes.
 
+## 0.1.26
+
+- Telegram: `/new` shows a workspace without a name by its folder's name, not by its full path.
+- Settings → Updates: long release notes scroll in their box; before, they were cut.
+
 ## 0.1.25
 
 - Telegram: a prompt you type in the agent's terminal shows in its topic, silent, as `🖥 <text>`. A message you sent from Telegram does not come back, a long pasted one included.

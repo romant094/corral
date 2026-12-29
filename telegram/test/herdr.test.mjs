@@ -60,7 +60,7 @@ function fakeSpawn(record, { stdout = "", code = 0 } = {}) {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
     child.stderr = new EventEmitter();
-    child.stdin = { write() {}, end() {} };
+    child.stdin = { on() {}, write() {}, end() {} };
     child.kill = () => {};
     setImmediate(() => { child.stdout.emit("data", stdout); child.emit("close", code); });
     return child;
@@ -102,4 +102,15 @@ test("startClaude with no space id labels a fresh space", async () => {
   const a = rec[0].args;
   assert.ok(a.some(x => /^herdr\.space=sp[0-9a-f]{32}$/.test(x)));
   assert.ok(a.some(x => /^herdr\.tab=tb[0-9a-f]{32}$/.test(x)));
+});
+
+test("a space without a name is called after its folder", async () => {
+  const value = { spaces: [
+    { id: "spA", name: "mail", folder: "/p/gmail", tabs: [] },
+    { id: "spB", name: "", folder: "/p/corral", tabs: [] },
+    { id: "spC", name: "", tabs: [] },
+  ] };
+  const stdout = `${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value } })}\n`;
+  const hc = makeHc({ spawnImpl: fakeSpawn([], { stdout }) });
+  assert.deepEqual((await hc.spaces()).map(s => s.name), ["mail", "corral", ""]);
 });

@@ -128,7 +128,9 @@ export function makeHc({ bin = process.env.HC_BIN || "hc", spawnImpl = spawn, ti
     read: async (t, lines = 0) => (await json(["read", t, "--lines", String(lines)])).text ?? "",
     spaces: async () => {
       const r = await rpc("doc.get", { name: "herdr-app" });
-      return Array.isArray(r?.value?.spaces) ? r.value.spaces : [];
+      const spaces = Array.isArray(r?.value?.spaces) ? r.value.spaces : [];
+      // Herdr leaves the name empty for some spaces: the folder's name then.
+      return spaces.map(s => ({ ...s, name: s.name || (s.folder ?? "").split("/").filter(Boolean).pop() || "" }));
     },
     // Herdr.app adopts a labelled terminal: into that tab, to the right of its
     // panes, or as a new tab when it has not seen the tab id; a space id it has

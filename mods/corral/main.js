@@ -2503,6 +2503,9 @@ export default class Board extends View {
       cx.spawn(async (cx) => { await checkUpdates(); ui.busy = null; cx.notify(); });
     };
     const ready = updateReady();
+    const notes = u.notes.trim() || "No notes for this release.";
+    // About 75 characters fit in a line of 20 px; 22 px are the padding and the border.
+    const notesH = Math.min(180, 22 + 20 * notes.split("\n").reduce((n, l) => n + Math.max(1, Math.ceil(l.length / 75)), 0));
     return v_flex().gap(14)
       .child(h_flex().gap(10).items_center()
         .child(div().text_size(13).child(`Corral ${VERSION}`))
@@ -2512,8 +2515,10 @@ export default class Board extends View {
       .when(!!ui.linked, el => el.child(div().text_size(12).text_color(C.muted)
         .child(`Linked to ${tilde(ui.linked)}: update with git pull. Corral does not check for releases here.`)))
       .when(!ui.linked && ready, el => el
-        .child(v_flex().id("update-notes").max_h(180).overflow_y_scrollbar().p(10).rounded(6).bg(C.card).border(1).border_color(C.line)
-          .text_size(12).text_color(C.ink).child(u.notes.trim() || "No notes for this release."))
+        // An explicit height: with only max_h the notes are cut at it and do not scroll.
+        .child(div().h(notesH).flex_none().rounded(6).bg(C.card).border(1).border_color(C.line).overflow_hidden()
+          .child(v_flex().id("update-notes").size_full().overflow_y_scrollbar().p(10)
+            .text_size(12).text_color(C.ink).child(div().flex_none().child(notes))))
         .child(h_flex().gap(8)
           .child(settingsButton(C, "update-now", "Update", true, (_e, cx) => this.installUpdate(cx)))
           .when(u.later !== u.latest, el => el.child(settingsButton(C, "update-later", "Later", false, () => setUpdates({ later: u.latest }))))))

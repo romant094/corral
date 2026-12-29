@@ -98,7 +98,7 @@ It runs once per start of the terminal server: reloading or updating the mod doe
 
 ![Updates](docs/images/settings-updates.png)
 
-Your version, the latest release and its notes, Update and Later, Check now, "Check automatically" and "Install automatically". Corral checks at start and every hour (it asks github.com where the latest release is, outside the GitHub API's limit); the section shows when the next check runs. When a new release is out, the gear and the section show a yellow dot and a toast says so. Update downloads the release and runs its `install.sh` into this mod's folder; with "Install automatically" on, a found release goes in by itself. A toast says when an update is installed, or why it was not. A `--link` install is never updated from here: use `git pull`.
+Your version, the latest release and its notes (long notes scroll), Update and Later, Check now, "Check automatically" and "Install automatically". Corral checks at start and every hour (it asks github.com where the latest release is, outside the GitHub API's limit); the section shows when the next check runs. When a new release is out, the gear and the section show a yellow dot and a toast says so. Update downloads the release and runs its `install.sh` into this mod's folder; with "Install automatically" on, a found release goes in by itself. A toast says when an update is installed, or why it was not. A `--link` install is never updated from here: use `git pull`.
 
 ## Board
 
@@ -204,7 +204,7 @@ A topic belongs to a Claude session, not to a terminal. A session that goes on e
 
 | Command | Where | What it does |
 |---|---|---|
-| `/new` | root topic | buttons with your workspaces, then your saved projects that are not open (`· not open`); a press starts Claude there, to the right of the workspace's agents, and opens a space first for a project that is not open. The answer links to the new topic. |
+| `/new` | root topic | buttons with your workspaces (one without a name shows its folder's name), then your saved projects that are not open (`· not open`); a press starts Claude there, to the right of the workspace's agents, and opens a space first for a project that is not open. The answer links to the new topic. |
 | `/resume` | root topic | buttons with your 10 newest Claude sessions that no Claude Code runs now (`project · title · age`); a press goes on with the session in its folder, and the session keeps its topic. `/resume <id>` does the same for that session. |
 | `/status` | root topic | all agents, their status and a link to their topic |
 | `/status` | agent topic | this agent, as its card: status, model, context, cost, folder |
